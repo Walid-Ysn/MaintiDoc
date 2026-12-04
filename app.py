@@ -1,11 +1,21 @@
 from __future__ import annotations
 
+import hashlib
+import io
 import os
 from pathlib import Path
 from typing import Any
 
 import streamlit as st
 from dotenv import load_dotenv
+
+from maintidoc_rag import (
+    answer_question,
+    build_index,
+    build_visual_index,
+    check_connection,
+    extract_pdf,
+)
 
 load_dotenv()
 
@@ -15,193 +25,368 @@ IMAGE_DIR = BASE_DIR / "extracted_images"
 DATA_DIR.mkdir(exist_ok=True)
 IMAGE_DIR.mkdir(exist_ok=True)
 
-st.set_page_config(page_title="MaintiDoc — assistant documentaire", page_icon="🛠️", layout="wide")
+st.set_page_config(
+    page_title="MaintiDoc — assistant documentaire",
+    page_icon="🛠️",
+    layout="wide",
+)
 st.title("MaintiDoc")
-st.caption("Assistant documentaire expérimental — les réponses sont fondées sur les documents chargés; aucune commande d’équipement n’est exécutée.")
+st.caption(
+    "Assistant documentaire expérimental. Les réponses restent limitées aux sources "
+    "retrouvées; aucune commande ni intervention sur un équipement n'est exécutée."
+)
 
 
-def get_settings() -> dict[str, str]:
+def get_settings() -> dict[str, Any]:
     return {
-        "db_uri": os.getenv("PGVECTOR_CONNECTION", "postgresql+psycopg://postgres:postgres@localhost:5432/maintidoc"),
+        "db_uri": os.getenv(
+            "PGVECTOR_CONNECTION",
+            "postgresql+psycopg://postgres:postgres@localhost:5432/maintidoc",
+        ),
+        "database": os.getenv("PGDATABASE", "maintidoc"),
+        "db_host": os.getenv("PGHOST", "localhost"),
+        "db_port": os.getenv("PGPORT", "5432"),
+        "db_user": os.getenv("PGUSER", "postgres"),
+        "db_password": os.getenv("PGPASSWORD", "postgres"),
+        "table_name": os.getenv(
+            "PGVECTOR_TABLE",
+            "maintidoc_documents_multilingual",
+        ),
+        "clip_table_name": os.getenv("PGVECTOR_CLIP_TABLE", "maintidoc_images"),
+        "embed_dim": int(os.getenv("EMBED_DIM", "384")),
+        "clip_embed_dim": int(os.getenv("CLIP_EMBED_DIM", "512")),
         "ollama_url": os.getenv("OLLAMA_BASE_URL", "http://localhost:11434"),
         "llm_model": os.getenv("OLLAMA_LLM_MODEL", "qwen2.5:3b"),
-        "embed_model": os.getenv("EMBED_MODEL", "BAAI/bge-small-en-v1.5"),
+        "vision_model": os.getenv("OLLAMA_VISION_MODEL", "qwen2.5vl:3b"),
+        "embed_model": os.getenv(
+            "EMBED_MODEL",
+            "sentence-transformers/paraphrase-multilingual-MiniLM-L12-v2",
+        ),
+        "clip_image_model": os.getenv("CLIP_IMAGE_MODEL", "clip-ViT-B-32"),
+        "clip_text_model": os.getenv(
+            "CLIP_TEXT_MODEL",
+            "sentence-transformers/clip-ViT-B-32-multilingual-v1",
+        ),
+        "retrieval_top_k": int(os.getenv("RETRIEVAL_TOP_K", "5")),
+        "model_timeout": float(os.getenv("MODEL_TIMEOUT_SECONDS", "45")),
+        "max_pdf_pages": int(os.getenv("MAX_PDF_PAGES", "50")),
+        "max_images_per_pdf": int(os.getenv("MAX_IMAGES_PER_PDF", "50")),
+        "max_pdf_bytes": int(os.getenv("MAX_PDF_SIZE_MB", "25")) * 1024 * 1024,
+        "max_photo_pixels": int(os.getenv("MAX_PHOTO_PIXELS", "20000000")),
+        "image_dir": str(IMAGE_DIR),
+        "max_vision_images": int(os.getenv("MAX_VISION_IMAGES", "3")),
+        "max_source_image_bytes": (
+            int(os.getenv("MAX_SOURCE_IMAGE_SIZE_MB", "5")) * 1024 * 1024
+        ),
+        "enable_ocr": os.getenv("ENABLE_OCR", "false").lower() == "true",
+        "ocr_language": os.getenv("OCR_LANGUAGE", "fra+eng"),
     }
 
 
-def check_connection(uri: str) -> None:
-    from sqlalchemy import create_engine, text
-    with create_engine(uri, pool_pre_ping=True).connect() as conn:
-        conn.execute(text("SELECT 1"))
-
-
-def extract_pdf(pdf_path: Path) -> tuple[list[Any], list[dict[str, Any]]]:
-    """Use LlamaIndex PDF reader for textual nodes; PyMuPDF extracts embedded figures."""
-    from llama_index.core import SimpleDirectoryReader
-    from llama_index.core.schema import TextNode
-    from llama_index.readers.file import PyMuPDFReader
-    import fitz
-
-    docs = SimpleDirectoryReader(input_files=[str(pdf_path)], file_extractor={".pdf": PyMuPDFReader()}).load_data()
-    nodes = []
-    for doc in docs:
-        text = (doc.text or "").strip()
-        if text:
-            meta = dict(doc.metadata or {})
-            page = meta.get("page_label", meta.get("page_number", "?"))
-            meta.update({"file_name": pdf_path.name, "page": str(page), "content_type": "text"})
-            nodes.append(TextNode(text=text, metadata=meta))
-
-    figures: list[dict[str, Any]] = []
-    document = fitz.open(pdf_path)
-    for page_idx, page in enumerate(document):
-        for image_idx, image in enumerate(page.get_images(full=True)):
-            xref = image[0]
-            try:
-                pix = fitz.Pixmap(document, xref)
-                if pix.n - pix.alpha > 3:
-                    pix = fitz.Pixmap(fitz.csRGB, pix)
-                image_path = IMAGE_DIR / f"{pdf_path.stem}_p{page_idx+1}_img{image_idx+1}.png"
-                pix.save(image_path)
-                figures.append({"page": page_idx + 1, "path": str(image_path), "description": "Figure extraite du PDF; description à renseigner/valider."})
-            except Exception as exc:
-                st.warning(f"Image de la page {page_idx+1} ignorée : {exc}")
-    return nodes, figures
-
-
-def build_index(nodes: list[Any], settings: dict[str, str]) -> Any:
-    from llama_index.core import VectorStoreIndex, StorageContext
+@st.cache_resource
+def load_embedding_model(model_name: str) -> Any:
     from llama_index.embeddings.huggingface import HuggingFaceEmbedding
-    from llama_index.vector_stores.postgres import PGVectorStore
 
-    vector_store = PGVectorStore.from_params(
-        database=os.getenv("PGDATABASE", "maintidoc"),
-        host=os.getenv("PGHOST", "localhost"),
-        password=os.getenv("PGPASSWORD", "postgres"),
-        port=int(os.getenv("PGPORT", "5432")),
-        user=os.getenv("PGUSER", "postgres"),
-        table_name=os.getenv("PGVECTOR_TABLE", "maintidoc_documents"),
-        embed_dim=384,
-        connection_string=settings["db_uri"],
-    )
-    storage_context = StorageContext.from_defaults(vector_store=vector_store)
-    embed_model = HuggingFaceEmbedding(model_name=settings["embed_model"])
-    return VectorStoreIndex(nodes, storage_context=storage_context, embed_model=embed_model)
+    return HuggingFaceEmbedding(model_name=model_name)
 
 
-def answer_question(question: str, settings: dict[str, str], agentic: bool) -> tuple[str, list[dict[str, Any]]]:
-    from llama_index.core import VectorStoreIndex
-    from llama_index.embeddings.huggingface import HuggingFaceEmbedding
-    from llama_index.vector_stores.postgres import PGVectorStore
-    from llama_index.llms.ollama import Ollama
+@st.cache_resource
+def load_clip_model(model_name: str) -> Any:
+    from sentence_transformers import SentenceTransformer
 
-    vector_store = PGVectorStore.from_params(
-        database=os.getenv("PGDATABASE", "maintidoc"), host=os.getenv("PGHOST", "localhost"),
-        password=os.getenv("PGPASSWORD", "postgres"), port=int(os.getenv("PGPORT", "5432")),
-        user=os.getenv("PGUSER", "postgres"), table_name=os.getenv("PGVECTOR_TABLE", "maintidoc_documents"),
-        embed_dim=384, connection_string=settings["db_uri"],
-    )
-    index = VectorStoreIndex.from_vector_store(vector_store, embed_model=HuggingFaceEmbedding(model_name=settings["embed_model"]))
-    retriever = index.as_retriever(similarity_top_k=5)
-    llm = Ollama(model=settings["llm_model"], base_url=settings["ollama_url"], request_timeout=180.0, temperature=0.1)
+    return SentenceTransformer(model_name)
 
-    if agentic:
-        # Tool-selection loop with LangChain's model-agnostic tool-calling interface.
-        from langchain_core.tools import tool
-        from langchain_ollama import ChatOllama
-        from langchain_core.messages import HumanMessage, SystemMessage, ToolMessage
 
-        @tool
-        def search_manual(query: str) -> str:
-            """Search passages in the indexed maintenance manual. Use before answering document questions."""
-            hits = retriever.retrieve(query)
-            return "\n\n".join(f"[page {h.node.metadata.get('page','?')}] {h.node.text[:1800]}" for h in hits) or "Aucun passage pertinent trouvé."
+def render_sources(sources: list[dict[str, Any]]) -> None:
+    if not sources:
+        return
+    with st.expander(f"Sources vérifiables ({len(sources)})"):
+        for source in sources:
+            st.text(
+                f"[{source['citation_id']}] {source['file_name']} — "
+                f"page {source['page']} — {source['content_type']}"
+            )
+            image_path = source.get("image_path")
+            if image_path:
+                try:
+                    resolved_image = Path(image_path).resolve(strict=True)
+                    image_root = IMAGE_DIR.resolve()
+                except (OSError, RuntimeError):
+                    resolved_image = None
+                    image_root = IMAGE_DIR.resolve()
+                if (
+                    resolved_image
+                    and image_root in resolved_image.parents
+                    and resolved_image.is_file()
+                ):
+                    st.image(
+                        str(resolved_image),
+                        caption=f"Figure indexée — page {source['page']}",
+                        alt=f"Figure issue de {source['file_name']}, page {source['page']}",
+                        width="stretch",
+                    )
+            st.code(source["text"], language=None)
 
-        chat = ChatOllama(model=settings["llm_model"], base_url=settings["ollama_url"], temperature=0.1)
-        tool_model = chat.bind_tools([search_manual])
-        messages = [SystemMessage(content="Tu es MaintiDoc. Recherche les sources avant de répondre. Réponds en français, uniquement à partir des extraits; cite les pages [p. N]. Si l'information manque, dis-le. Ne donne jamais d'instruction de pilotage d'équipement."), HumanMessage(content=question)]
-        gathered: list[dict[str, Any]] = []
-        evidence: list[dict[str, Any]] = []
-        for _ in range(4):
-            response = tool_model.invoke(messages)
-            messages.append(response)
-            if not getattr(response, "tool_calls", None):
-                return str(response.content), evidence or gathered
-            for call in response.tool_calls:
-                if call["name"] == "search_manual":
-                    result = search_manual.invoke(call["args"])
-                    query = call["args"].get("query", "")
-                    gathered.append({"tool": call["name"], "query": query})
-                    evidence.extend({"page": h.node.metadata.get("page", "?"), "text": h.node.text[:700]} for h in retriever.retrieve(query))
-                    messages.append(ToolMessage(content=str(result), tool_call_id=call["id"]))
-        return "Je n’ai pas pu terminer la recherche agentique; réessayez avec une question plus ciblée.", gathered
 
-    hits = retriever.retrieve(question)
-    context = "\n\n".join(f"[page {h.node.metadata.get('page','?')}] {h.node.text}" for h in hits)
-    prompt = f"""Réponds en français en te fondant exclusivement sur les extraits ci-dessous. Cite les pages avec [p. N]. Si les extraits ne suffisent pas, indique-le explicitement. Ne déduis pas de consignes opérationnelles absentes.\n\nQUESTION: {question}\n\nEXTRAITS:\n{context}\n\nRÉPONSE:"""
-    response = llm.complete(prompt)
-    refs = [{"page": h.node.metadata.get("page", "?"), "score": h.score, "text": h.node.text[:700]} for h in hits]
-    return str(response), refs
+def clear_conversation() -> None:
+    st.session_state["messages"] = []
 
 
 settings = get_settings()
+st.session_state.setdefault("messages", [])
+
 with st.sidebar:
-    st.header("Configuration")
-    st.code(f"Ollama : {settings['llm_model']}\nEmbeddings : {settings['embed_model']}\nPGVector : {os.getenv('PGHOST','localhost')}:{os.getenv('PGPORT','5432')}")
-    agentic = st.toggle("Mode agentique (outil de recherche LangChain)", value=True)
-    if st.button("Tester PostgreSQL"):
+    st.header("Documents et configuration")
+    st.code(
+        f"LLM : {settings['llm_model']}\n"
+        f"Vision : {settings['vision_model']}\n"
+        f"Embeddings texte : {settings['embed_model']}\n"
+        f"CLIP : {settings['clip_text_model']}\n"
+        f"PGVector : {settings['db_host']}:{settings['db_port']}"
+    )
+    if st.button("Tester PostgreSQL", icon=":material/database:"):
         try:
             check_connection(settings["db_uri"])
             st.success("Connexion PostgreSQL réussie.")
-        except Exception as e:
-            st.error(f"Connexion impossible : {e}")
+        except Exception as exc:
+            st.error(f"Connexion PostgreSQL impossible : {exc}")
 
-uploaded = st.file_uploader("Charger un manuel PDF", type=["pdf"])
-if uploaded:
-    target = DATA_DIR / Path(uploaded.name).name
-    if not target.exists() or target.stat().st_size != uploaded.size:
-        target.write_bytes(uploaded.getvalue())
-    st.info(f"Document prêt : {target.name}")
+    uploaded_pdfs = st.file_uploader(
+        "Charger un ou plusieurs manuels PDF",
+        type=["pdf"],
+        accept_multiple_files=True,
+        max_upload_size=int(os.getenv("MAX_PDF_SIZE_MB", "25")),
+        help=(
+            "La taille maximale et le nombre de pages sont définis par "
+            "MAX_PDF_SIZE_MB et MAX_PDF_PAGES dans .env."
+        ),
+    )
+    if st.button("Indexer les documents", type="primary", icon=":material/search:"):
+        selected: list[tuple[str, bytes]] = [
+            (Path(upload.name).name, upload.getvalue())
+            for upload in (uploaded_pdfs or [])
+        ]
+        if not selected:
+            recommended = DATA_DIR / "attentionisallyouneed.pdf"
+            if recommended.is_file():
+                selected = [(recommended.name, recommended.read_bytes())]
+            else:
+                st.error("Chargez un PDF avant de lancer l'indexation.")
 
-if st.button("Indexer le PDF chargé / recommandé"):
-    uploaded_path = (DATA_DIR / Path(uploaded.name).name) if uploaded else DATA_DIR / "attentionisallyouneed.pdf"
-    if not uploaded_path.exists():
-        st.error("PDF absent : chargez un fichier PDF ci-dessus.")
-    else:
-        with st.spinner("Extraction, embeddings et indexation en cours…"):
+        if selected:
             try:
                 check_connection(settings["db_uri"])
-                nodes, figures = extract_pdf(uploaded_path)
-                if not nodes:
-                    st.error("Aucun texte exploitable extrait du PDF.")
-                else:
-                    build_index(nodes, settings)
-                    st.session_state["indexed"] = True
-                    st.session_state["figures"] = figures
-                    st.success(f"Indexation terminée : {len(nodes)} blocs textuels; {len(figures)} images extraites. Les tableaux natifs intégrés sous forme d’images sont conservés comme figures, pas convertis en cellules structurées.")
-            except Exception as e:
-                st.exception(e)
+                embed_model = load_embedding_model(settings["embed_model"])
+                indexed_nodes = 0
+                indexed_figures = 0
+                warnings: list[str] = []
+                with st.spinner("Extraction du texte, des tableaux et des figures…"):
+                    for filename, pdf_bytes in selected:
+                        if len(pdf_bytes) > settings["max_pdf_bytes"]:
+                            raise ValueError(
+                                f"{filename}: le PDF dépasse la limite de "
+                                f"{settings['max_pdf_bytes'] // (1024 * 1024)} Mo."
+                            )
+                        digest = hashlib.sha256(pdf_bytes).hexdigest()
+                        safe_name = f"{digest[:12]}_{filename}"
+                        pdf_path = DATA_DIR / safe_name
+                        pdf_path.write_bytes(pdf_bytes)
+                        nodes, figures, extraction_warnings = extract_pdf(
+                            pdf_path,
+                            IMAGE_DIR,
+                            settings,
+                        )
+                        if nodes:
+                            build_index(nodes, settings, embed_model)
+                            indexed_nodes += len(nodes)
+                        else:
+                            warnings.append(
+                                f"{filename}: aucun texte, tableau ou descriptif d'image "
+                                "exploitable n'a été extrait; les figures seront indexées "
+                                "séparément si CLIP est disponible."
+                            )
+                        warnings.extend(extraction_warnings)
+                        if figures:
+                            try:
+                                clip_model = load_clip_model(settings["clip_image_model"])
+                                indexed_figures += build_visual_index(
+                                    figures,
+                                    settings,
+                                    clip_model,
+                                )
+                            except Exception as exc:
+                                warnings.append(
+                                    f"{filename}: l'index CLIP des figures a échoué: {exc}"
+                                )
 
-if st.session_state.get("figures"):
-    with st.expander(f"Figures extraites ({len(st.session_state['figures'])})"):
-        for figure in st.session_state["figures"]:
-            st.image(figure["path"], caption=f"Page {figure['page']}", width=450)
+                if indexed_nodes or indexed_figures:
+                    st.success(
+                        f"Indexation terminée : {indexed_nodes} éléments textuels/tableaux/"
+                        f"descriptions et {indexed_figures} figures indexées avec CLIP."
+                    )
+                for warning in warnings:
+                    st.warning(warning)
+                if not indexed_nodes and not indexed_figures:
+                    st.error("Aucun contenu n'a été ajouté à l'index.")
+            except Exception as exc:
+                st.error(f"Échec de l'indexation : {exc}")
 
-st.divider()
-question = st.text_input("Votre question", placeholder="Ex. Explique le mécanisme d’attention multi-têtes et cite les pages.")
-if st.button("Poser la question", type="primary", disabled=not question):
-    with st.spinner("Recherche des passages et génération de la réponse…"):
-        try:
-            result, sources = answer_question(question, settings, agentic)
-            st.markdown("### Réponse")
-            st.write(result)
-            st.markdown("### Sources retrouvées")
-            if agentic:
-                st.json(sources)
-            else:
-                for source in sources:
-                    st.markdown(f"**Page {source['page']}** — score {source['score']:.3f}" if source["score"] is not None else f"**Page {source['page']}**")
-                    st.caption(source["text"])
-        except Exception as e:
-            st.error("La requête a échoué. Vérifiez PostgreSQL, le nom du modèle Ollama et les dépendances.")
-            st.exception(e)
+    if st.button("Nouvelle conversation", icon=":material/add_comment:"):
+        clear_conversation()
+
+    st.caption(
+        "Prototype local mono-utilisateur. Les accès, groupes et actions MCP ne sont "
+        "pas configurés dans cette version."
+    )
+
+for message in st.session_state["messages"]:
+    with st.chat_message(message["role"]):
+        if message.get("image_bytes"):
+            st.image(
+                message["image_bytes"],
+                caption=message.get("image_name", "Photo jointe"),
+                alt="Photo jointe à la question",
+                width=350,
+            )
+        if message["role"] == "user":
+            st.text(message["content"])
+        else:
+            st.markdown(message["content"])
+        if message["role"] == "assistant":
+            render_sources(message.get("sources", []))
+            if message.get("uncertainties"):
+                st.warning("Points à confirmer : " + " ".join(message["uncertainties"]))
+            if message.get("clarification_question"):
+                st.info(
+                    message["clarification_question"],
+                    title="Clarification nécessaire",
+                )
+
+submission = st.chat_input(
+    "Posez une question sur les documents ou joignez une photo",
+    accept_file=True,
+    file_type=["png", "jpg", "jpeg", "webp"],
+    max_upload_size=10,
+    submit_mode="disable",
+)
+
+if submission:
+    question = submission.text.strip()
+    attached = submission.files[0] if submission.files else None
+    image_bytes = attached.getvalue() if attached else None
+    image_name = Path(attached.name).name if attached else None
+    if attached and len(submission.files) > 1:
+        st.error("Joignez une seule photo par message.")
+    elif not question and not image_bytes:
+        st.error("Saisissez une question ou joignez une photo.")
+    else:
+        if not question:
+            question = "Décris les éléments visibles et retrouve les sources documentaires pertinentes."
+
+        if image_bytes:
+            if len(image_bytes) > 10 * 1024 * 1024:
+                st.error("La photo dépasse la limite de 10 Mo.")
+                st.stop()
+            try:
+                from PIL import Image, UnidentifiedImageError
+
+                with Image.open(attached) as uploaded_image:
+                    if uploaded_image.format not in {"JPEG", "PNG", "WEBP"}:
+                        raise ValueError("Formats acceptés : JPEG, PNG et WEBP.")
+                    if uploaded_image.width * uploaded_image.height > settings["max_photo_pixels"]:
+                        raise ValueError(
+                            "La photo dépasse la limite de pixels configurée."
+                        )
+                    preview = uploaded_image.copy()
+                    preview.thumbnail((1000, 1000))
+                    preview_buffer = io.BytesIO()
+                    preview.convert("RGB").save(
+                        preview_buffer,
+                        format="JPEG",
+                        quality=75,
+                        optimize=True,
+                    )
+                    image_preview = preview_buffer.getvalue()
+                    uploaded_image.verify()
+            except (
+                UnidentifiedImageError,
+                Image.DecompressionBombError,
+                OSError,
+                ValueError,
+            ) as exc:
+                st.error(f"Le fichier joint n'est pas une image valide : {exc}")
+                st.stop()
+
+        with st.chat_message("user"):
+            st.text(question)
+            if image_bytes:
+                st.image(
+                    image_bytes,
+                    caption=image_name,
+                    alt="Photo fournie avec la question",
+                    width=350,
+                )
+        st.session_state["messages"].append(
+            {
+                "role": "user",
+                "content": question,
+                "image_bytes": image_preview if image_bytes else None,
+                "image_name": image_name,
+            }
+        )
+        del st.session_state["messages"][:-40]
+
+        with st.chat_message("assistant"):
+            try:
+                with st.status(
+                    ":shimmer[Analyse de la demande et recherche des sources]",
+                    type="compact",
+                ) as progress:
+                    embed_model = load_embedding_model(settings["embed_model"])
+                    answer, sources = answer_question(
+                        question=question,
+                        settings=settings,
+                        embed_model=embed_model,
+                        clip_text_model=load_clip_model(settings["clip_text_model"]),
+                        clip_image_model=(
+                            load_clip_model(settings["clip_image_model"])
+                            if image_bytes
+                            else None
+                        ),
+                        history=st.session_state["messages"][:-1],
+                        image_bytes=image_bytes,
+                    )
+                    progress.update(
+                        label="Recherche et vérification des références terminées",
+                        state="complete",
+                    )
+                st.markdown(answer.answer)
+                cited_sources = [
+                    source
+                    for source in sources
+                    if source["citation_id"] in answer.citation_ids
+                ]
+                render_sources(cited_sources)
+                if answer.uncertainties:
+                    st.warning("Points à confirmer : " + " ".join(answer.uncertainties))
+                if answer.clarification_question:
+                    st.info(
+                        answer.clarification_question,
+                        title="Clarification nécessaire",
+                    )
+                st.session_state["messages"].append(
+                    {
+                        "role": "assistant",
+                        "content": answer.answer,
+                        "sources": cited_sources,
+                        "uncertainties": answer.uncertainties,
+                        "clarification_question": answer.clarification_question,
+                    }
+                )
+                del st.session_state["messages"][:-40]
+            except Exception as exc:
+                st.error(
+                    "La recherche ou la génération a échoué. Vérifiez PostgreSQL, "
+                    "Ollama, les modèles configurés et les dépendances."
+                )
+                st.exception(exc)
