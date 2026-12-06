@@ -110,6 +110,7 @@ en veillant à ne pas inclure de données confidentielles.
 | Date | Scénario | PDF / modèles | Réponse correcte ? | Source attendue → source citée (page/type) | Notes / capture |
 | --- | --- | --- | --- | --- | --- |
 | 2026-12-06 | Recherche textuelle — « Pourquoi le Transformer peut-il traiter les séquences sans récurrence, et quel mécanisme utilise-t-il à la place ? » | `attentionisallyouneed.pdf`; modèles/configuration non notés | Partiellement : l'attention est correctement identifiée, mais certains détails sur l'enchaînement des couches sont mélangés. | Attendu : passage expliquant la parallélisation et l'attention; sources visibles p. 2 (texte), p. 3 et p. 4 (figures). | L'interface annonce 4 sources; les captures permettent d'en identifier 3. |
+| 2026-12-06 | Question textuelle — « À quoi servent les encodages positionnels dans le Transformer ? » | `attentionisallyouneed.pdf`; modèles/configuration non notés | Partiellement : l'explication initiale sur l'ajout d'information de position est pertinente, mais la réponse dérive ensuite vers des détails de la table 3 sur `dk` et les variantes d'encodage. | Source citée : p. 9 (texte, table 3) et p. 4 (figure d'attention multi-têtes). La p. 9 apporte un contexte sur les variantes d'encodage, mais ne justifie pas à elle seule toute l'explication; la figure p. 4 est peu pertinente pour la question. | 3 sources affichées dans l'interface; vérifier la réponse contre le passage du PDF sur les encodages positionnels. |
 | À compléter | Reformulation | À compléter | À compléter | À compléter | À compléter |
 | À compléter | Figure demandée | À compléter | À compléter | À compléter | À compléter |
 | À compléter | Recherche par image | À compléter | À compléter | À compléter | À compléter |
@@ -133,5 +134,16 @@ en veillant à ne pas inclure de données confidentielles.
 ![Détail de l'architecture Transformer](docs/captures/Screenshot%202026-12-06%20161133.png)
 
 ![Bas de la figure de la page 3](docs/captures/Screenshot%202026-12-06%20161141.png)
+
+</details>
+
+<details>
+<summary>Captures de l'essai 2 — encodages positionnels</summary>
+
+![Question, réponse et sources de l'essai 2](docs/captures/Screenshot%202026-12-06%20162813.png)
+
+![Figure de la page 4 affichée dans les sources](docs/captures/Screenshot%202026-12-06%20162900.png)
+
+![Détail de la figure de la page 4](docs/captures/Screenshot%202026-12-06%20162918.png)
 
 </details>
