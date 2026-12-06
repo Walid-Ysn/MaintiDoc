@@ -105,6 +105,31 @@ def describe_image(image_bytes: bytes, settings: dict[str, Any]) -> str:
     return description
 
 
+def prepare_uploaded_image(image_bytes: bytes, max_pixels: int) -> bytes:
+    from io import BytesIO
+
+    from PIL import Image
+
+    with Image.open(BytesIO(image_bytes)) as verifier:
+        verifier.verify()
+
+    with Image.open(BytesIO(image_bytes)) as uploaded_image:
+        if uploaded_image.format not in {"JPEG", "PNG", "WEBP"}:
+            raise ValueError("Formats acceptés : JPEG, PNG et WEBP.")
+        if uploaded_image.width * uploaded_image.height > max_pixels:
+            raise ValueError("La photo dépasse la limite de pixels configurée.")
+        preview = uploaded_image.copy()
+        preview.thumbnail((1000, 1000))
+        preview_buffer = BytesIO()
+        preview.convert("RGB").save(
+            preview_buffer,
+            format="JPEG",
+            quality=75,
+            optimize=True,
+        )
+    return preview_buffer.getvalue()
+
+
 def _stable_id(*parts: str) -> str:
     return str(uuid.uuid5(uuid.NAMESPACE_URL, ":".join(parts)))
 
@@ -504,13 +529,12 @@ def _clip_search(
     from PIL import Image
 
     store = _make_clip_vector_store(settings)
-    embeddings = [
-        clip_text_model.encode(
-            [query],
-            convert_to_numpy=True,
-            normalize_embeddings=True,
-        )[0].tolist()
-    ]
+    text_embedding = clip_text_model.encode(
+        [query],
+        convert_to_numpy=True,
+        normalize_embeddings=True,
+    )[0].tolist()
+    embeddings = [text_embedding]
     expected_dim = int(settings["clip_embed_dim"])
     if len(embeddings[0]) != expected_dim:
         raise ValueError(
@@ -532,7 +556,7 @@ def _clip_search(
                 f"Le modèle CLIP image produit {len(image_embedding)} dimensions; "
                 f"la table attend {expected_dim}."
             )
-        embeddings.append(image_embedding)
+        embeddings.insert(0, image_embedding)
 
     ranked: list[list[dict[str, Any]]] = []
     candidate_top_k = max(int(settings["retrieval_top_k"]) * 4, int(settings["retrieval_top_k"]))
@@ -561,10 +585,16 @@ def _merge_ranked_sources(
     by_id: dict[str, dict[str, Any]] = {}
     fused_scores: dict[str, float] = {}
     for results in result_lists:
-        for rank, source in enumerate(results, start=1):
+        seen_in_results: set[str] = set()
+        rank = 0
+        for source in results:
             if _is_full_page_image_source(source):
                 continue
             citation_id = source["citation_id"]
+            if citation_id in seen_in_results:
+                continue
+            seen_in_results.add(citation_id)
+            rank += 1
             by_id.setdefault(citation_id, source)
             fused_scores[citation_id] = fused_scores.get(citation_id, 0.0) + 1 / (
                 60 + rank
@@ -590,6 +620,142 @@ def _is_full_page_image_source(source: dict[str, Any]) -> bool:
     )
 
 
+def _prioritize_image_page_sources(
+    sources: list[dict[str, Any]],
+    image_source: dict[str, Any] | None,
+    restrict_to_image_page: bool = False,
+    include_previous_page: bool = False,
+) -> list[dict[str, Any]]:
+    if image_source is None:
+        return sources
+
+    image_page = (
+        image_source.get("document_id"),
+        image_source.get("file_name"),
+        image_source.get("page"),
+    )
+    matching_page = [
+        source
+        for source in sources
+        if (
+            source.get("document_id"),
+            source.get("file_name"),
+            source.get("page"),
+        )
+        == image_page
+    ]
+    matching_page.sort(key=lambda source: source.get("content_type") != "text")
+    previous_page: list[dict[str, Any]] = []
+    image_page_number = image_source.get("page", "")
+    if include_previous_page and str(image_page_number).isdigit():
+        previous_page_number = int(image_page_number) - 1
+        if previous_page_number > 0:
+            previous_page = [
+                source
+                for source in sources
+                if source.get("document_id") == image_page[0]
+                and source.get("file_name") == image_page[1]
+                and str(source.get("page")) == str(previous_page_number)
+            ]
+            previous_page.sort(
+                key=lambda source: source.get("content_type") != "text"
+            )
+    prioritized = [*matching_page, *previous_page]
+    other_sources = [source for source in sources if source not in prioritized]
+    if restrict_to_image_page and prioritized:
+        return prioritized
+    return [*prioritized, *other_sources]
+
+
+def _find_matching_image_source(
+    image_bytes: bytes,
+    image_sources: list[dict[str, Any]],
+    image_root: str,
+) -> dict[str, Any] | None:
+    from io import BytesIO
+
+    from PIL import Image, ImageChops, ImageStat
+
+    root = Path(image_root).resolve()
+    with Image.open(BytesIO(image_bytes)) as image:
+        uploaded = image.convert("RGB")
+        uploaded.thumbnail((128, 128))
+        uploaded_canvas = Image.new("RGB", (128, 128), "white")
+        uploaded_canvas.paste(
+            uploaded,
+            ((128 - uploaded.width) // 2, (128 - uploaded.height) // 2),
+        )
+
+    for source in image_sources:
+        image_path_value = source.get("image_path")
+        if source.get("content_type") != "image" or not image_path_value:
+            continue
+        image_path = Path(image_path_value).resolve()
+        if root not in image_path.parents or not image_path.is_file():
+            continue
+        candidate_bytes = image_path.read_bytes()
+        if hashlib.sha256(candidate_bytes).digest() == hashlib.sha256(
+            image_bytes
+        ).digest():
+            return source
+        with Image.open(BytesIO(candidate_bytes)) as image:
+            candidate = image.convert("RGB")
+            candidate.thumbnail((128, 128))
+            candidate_canvas = Image.new("RGB", (128, 128), "white")
+            candidate_canvas.paste(
+                candidate,
+                ((128 - candidate.width) // 2, (128 - candidate.height) // 2),
+            )
+        difference = ImageChops.difference(uploaded_canvas, candidate_canvas)
+        if ImageStat.Stat(difference).rms[0] <= 8:
+            return source
+    return None
+
+
+def _extract_pdf_page_sources(
+    image_source: dict[str, Any],
+    page_numbers: list[int],
+    image_root: str,
+) -> list[dict[str, Any]]:
+    file_name = str(image_source.get("file_name", ""))
+    document_id = str(image_source.get("document_id", ""))
+    if not file_name or Path(file_name).name != file_name:
+        return []
+
+    data_root = Path(image_root).resolve().parent / "data"
+    pdf_path = (data_root / file_name).resolve()
+    if data_root not in pdf_path.parents or not pdf_path.is_file():
+        return []
+
+    pdf_bytes = pdf_path.read_bytes()
+    if hashlib.sha256(pdf_bytes).hexdigest()[:20] != document_id:
+        return []
+
+    import pymupdf
+
+    page_sources = []
+    with pymupdf.open(stream=pdf_bytes, filetype="pdf") as document:
+        for page_number in page_numbers:
+            if page_number < 1 or page_number > len(document):
+                continue
+            text = document[page_number - 1].get_text().strip()
+            if not text:
+                continue
+            page_sources.append(
+                {
+                    "citation_id": f"{document_id}-p{page_number}-pdf-text",
+                    "document_id": document_id,
+                    "file_name": file_name,
+                    "page": str(page_number),
+                    "content_type": "text",
+                    "image_path": None,
+                    "text": text[:5000],
+                    "score": 1.0,
+                }
+            )
+    return page_sources
+
+
 def _ensure_requested_figure_citation(
     answer: GroundedAnswer,
     question: str,
@@ -613,6 +779,89 @@ def _ensure_requested_figure_citation(
     return answer.model_copy(
         update={
             "citation_ids": [*answer.citation_ids, figure_source["citation_id"]]
+        }
+    )
+
+
+def _ensure_answer_citation(
+    answer: GroundedAnswer,
+    sources: list[dict[str, Any]],
+) -> GroundedAnswer:
+    if answer.status != "answered" or not sources:
+        return answer
+
+    allowed_ids = {source["citation_id"] for source in sources}
+    valid_ids = [
+        citation_id
+        for citation_id in answer.citation_ids
+        if citation_id in allowed_ids
+    ]
+
+    image_source = next(
+        (source for source in sources if source.get("content_type") == "image"),
+        None,
+    )
+    related_text_sources = []
+    if image_source:
+        page = str(image_source.get("page", ""))
+        if page.isdigit():
+            related_pages = {page}
+            if int(page) > 1:
+                related_pages.add(str(int(page) - 1))
+            related_text_sources = [
+                source
+                for source in sources
+                if source.get("content_type") == "text"
+                and source.get("document_id") == image_source.get("document_id")
+                and source.get("file_name") == image_source.get("file_name")
+                and str(source.get("page")) in related_pages
+            ]
+
+    if related_text_sources:
+        citation_sources = related_text_sources
+    elif answer.citation_ids and valid_ids == answer.citation_ids:
+        return answer
+    else:
+        citation_sources = [
+            next(
+                (
+                    source
+                    for source in sources
+                    if source.get("content_type") == "text"
+                    and source["citation_id"] not in valid_ids
+                ),
+                next(
+                    (
+                        source
+                        for source in sources
+                        if source["citation_id"] not in valid_ids
+                    ),
+                    sources[0],
+                ),
+            )
+        ]
+    citation_ids = [
+        *valid_ids,
+        *[
+            source["citation_id"]
+            for source in citation_sources
+            if source["citation_id"] not in valid_ids
+        ],
+    ]
+    if (
+        answer.citation_ids
+        and valid_ids == answer.citation_ids
+        and citation_ids == answer.citation_ids
+    ):
+        return answer
+    return answer.model_copy(
+        update={
+            "citation_ids": citation_ids,
+            "uncertainties": [
+                *answer.uncertainties,
+                "Les références ont été complétées automatiquement, car le modèle "
+                "n'a pas cité toutes les sources récupérées pertinentes.",
+            ],
         }
     )
 
@@ -674,6 +923,51 @@ def _source_from_hit(hit: Any) -> dict[str, Any]:
         "text": hit.node.text[:1800],
         "score": hit.score,
     }
+
+
+def _retrieve_image_page_text(
+    index: Any,
+    image_sources: list[dict[str, Any]],
+    query: str,
+    top_k: int,
+    include_previous_page: bool = False,
+) -> list[dict[str, Any]]:
+    from llama_index.core.vector_stores import MetadataFilter, MetadataFilters
+
+    page_keys: set[tuple[str, str]] = set()
+    page_sources: list[dict[str, Any]] = []
+    for source in image_sources:
+        if source.get("content_type") != "image":
+            continue
+        file_name = str(source.get("file_name", ""))
+        page = str(source.get("page", ""))
+        if not file_name or not page or (file_name, page) in page_keys:
+            continue
+        page_numbers = [page]
+        if include_previous_page and page.isdigit() and int(page) > 1:
+            page_numbers.append(str(int(page) - 1))
+        for page_number in page_numbers:
+            page_key = (file_name, page_number)
+            if page_key in page_keys:
+                continue
+            page_keys.add(page_key)
+            page_filters = MetadataFilters(
+                filters=[
+                    MetadataFilter(key="file_name", value=file_name),
+                    MetadataFilter(key="page", value=page_number),
+                    MetadataFilter(key="content_type", value="text"),
+                ]
+            )
+            hits = index.as_retriever(
+                similarity_top_k=top_k,
+                filters=page_filters,
+            ).retrieve(query)
+            page_sources.extend(
+                _source_from_hit(hit)
+                for hit in hits
+                if hit.node.metadata.get("content_type") == "text"
+            )
+    return page_sources
 
 
 def _prepare_vision_context(
@@ -765,19 +1059,8 @@ def answer_question(
     from langchain_ollama import ChatOllama
     from llama_index.core import VectorStoreIndex
 
-    def analyze_image(state: RagState) -> dict[str, Any]:
-        if not state.get("image_bytes"):
-            return {"visual_description": ""}
-        return {
-            "visual_description": describe_image(
-                state["image_bytes"], settings
-            )
-        }
-
     def retrieve_sources(state: RagState) -> dict[str, Any]:
         query = state["question"]
-        if state.get("visual_description"):
-            query += "\nObservation de la photo jointe: " + state["visual_description"]
         vector_store = _make_vector_store(settings)
         index = VectorStoreIndex.from_vector_store(
             vector_store,
@@ -794,20 +1077,97 @@ def answer_question(
             clip_image_model,
             state.get("image_bytes"),
         )
-        return {
-            "sources": _merge_ranked_sources(
-                [text_sources, clip_sources],
-                int(settings["retrieval_top_k"]),
+        image_sources = [
+            source
+            for source in [*text_sources, *clip_sources]
+            if source.get("content_type") == "image"
+        ]
+        image_page_sources = _retrieve_image_page_text(
+            index,
+            image_sources,
+            query,
+            int(settings["retrieval_top_k"]),
+        )
+        sources = _merge_ranked_sources(
+            [text_sources, clip_sources, image_page_sources],
+            int(settings["retrieval_top_k"]),
+        )
+        preferred_image = next(
+            (
+                source
+                for source in clip_sources
+                if source.get("content_type") == "image"
+            ),
+            None,
+        )
+        if state.get("image_bytes"):
+            matching_image = _find_matching_image_source(
+                state["image_bytes"],
+                image_sources,
+                settings["image_dir"],
             )
+            if matching_image:
+                page_number = str(matching_image.get("page", ""))
+                adjacent_pages = [int(page_number)] if page_number.isdigit() else []
+                if page_number.isdigit() and int(page_number) > 1:
+                    adjacent_pages.append(int(page_number) - 1)
+                matching_page_text = _retrieve_image_page_text(
+                    index,
+                    [matching_image],
+                    query,
+                    int(settings["retrieval_top_k"]),
+                    include_previous_page=True,
+                )
+                pdf_page_sources = _extract_pdf_page_sources(
+                    matching_image,
+                    adjacent_pages,
+                    settings["image_dir"],
+                )
+                pdf_page_keys = {
+                    (source["file_name"], source["page"])
+                    for source in pdf_page_sources
+                }
+                if pdf_page_keys:
+                    sources = [
+                        source
+                        for source in sources
+                        if not (
+                            source.get("content_type") == "text"
+                            and (source.get("file_name"), source.get("page"))
+                            in pdf_page_keys
+                        )
+                    ]
+                    matching_page_text = [
+                        source
+                        for source in matching_page_text
+                        if (source.get("file_name"), source.get("page"))
+                        not in pdf_page_keys
+                    ]
+                    matching_page_text.extend(pdf_page_sources)
+                sources = _merge_ranked_sources(
+                    [sources, matching_page_text],
+                    max(
+                        int(settings["retrieval_top_k"]),
+                        len(sources) + len(matching_page_text),
+                    ),
+                )
+            sources = _prioritize_image_page_sources(
+                sources,
+                matching_image or preferred_image,
+                restrict_to_image_page=matching_image is not None,
+                include_previous_page=matching_image is not None,
+            )
+        return {
+            "sources": sources
         }
 
     def generate_answer(state: RagState) -> dict[str, Any]:
         sources = state.get("sources", [])
         if not sources:
             visual_note = (
-                " La photo jointe peut être décrite comme une observation, "
+                " La photo jointe reste une observation, "
                 "mais aucune source documentaire pertinente n'a été retrouvée."
-                if state.get("visual_description")
+                if state.get("image_bytes")
                 else ""
             )
             return {
@@ -845,45 +1205,38 @@ def answer_question(
             f"{message['role']}: {message['content']}" for message in recent_history
         )
         answer_prompt = load_prompt("answer_v1")
-        prompt = answer_prompt["user"].format(
-            conversation=conversation or "(aucune)",
-            question=state["question"],
-            visual_description=state.get("visual_description") or "(aucune photo)",
-            context=context,
-            vision_labels="\n".join(vision_labels) or "(aucune)",
-            schema=GroundedAnswer.model_json_schema(),
-        )
-        if vision_images:
-            import ollama
 
-            response = ollama.Client(
-                host=settings["ollama_url"],
-                timeout=float(settings["model_timeout"]),
-            ).chat(
-                model=settings["vision_model"],
-                messages=[
-                    {
-                        "role": "system",
-                        "content": answer_prompt["system"],
-                    },
-                    {
-                        "role": "user",
-                        "content": prompt,
-                        "images": [
-                            base64.b64encode(image).decode("ascii")
-                            for image in vision_images
-                        ],
-                    },
-                ],
-                format=GroundedAnswer.model_json_schema(),
-                options={"temperature": 0.1, "num_predict": 256},
+        def format_answer_prompt(
+            visual_description: str,
+            image_labels: str,
+        ) -> str:
+            return answer_prompt["user"].format(
+                conversation=conversation or "(aucune)",
+                question=state["question"],
+                visual_description=visual_description,
+                context=context,
+                vision_labels=image_labels,
+                schema=GroundedAnswer.model_json_schema(),
             )
-            payload = GroundedAnswer.model_validate_json(response.message.content)
-        else:
+
+        prompt = format_answer_prompt(
+            visual_description=(
+                state.get("visual_description")
+                or (
+                    "La photo jointe est transmise comme observation."
+                    if state.get("image_bytes")
+                    else "(aucune photo)"
+                )
+            ),
+            image_labels="\n".join(vision_labels) or "(aucune)",
+        )
+
+        def generate_with_text_model(text_prompt: str) -> GroundedAnswer:
             chat_model = ChatOllama(
                 model=settings["llm_model"],
                 base_url=settings["ollama_url"],
                 temperature=0.1,
+                num_predict=256,
                 client_kwargs={"timeout": float(settings["model_timeout"])},
             )
             structured_model = chat_model.with_structured_output(
@@ -892,35 +1245,95 @@ def answer_question(
             )
             response = structured_model.invoke(
                 [
-                    SystemMessage(
-                        content=answer_prompt["system"]
-                    ),
-                    HumanMessage(content=prompt),
+                    SystemMessage(content=answer_prompt["system"]),
+                    HumanMessage(content=text_prompt),
                 ]
             )
             if isinstance(response, GroundedAnswer):
-                payload = response
-            elif isinstance(response, dict):
-                payload = GroundedAnswer.model_validate(response)
-            else:
-                raise TypeError(
-                    "La sortie structurée LangChain n'est ni un objet Pydantic "
-                    "ni un dictionnaire."
+                return response
+            if isinstance(response, dict):
+                return GroundedAnswer.model_validate(response)
+            raise TypeError(
+                "La sortie structurée LangChain n'est ni un objet Pydantic "
+                "ni un dictionnaire."
+            )
+
+        if vision_images:
+            import httpx
+            import ollama
+
+            try:
+                response = ollama.Client(
+                    host=settings["ollama_url"],
+                    timeout=float(
+                        settings.get("vision_timeout", settings["model_timeout"])
+                    ),
+                ).chat(
+                    model=settings["vision_model"],
+                    messages=[
+                        {
+                            "role": "system",
+                            "content": answer_prompt["system"],
+                        },
+                        {
+                            "role": "user",
+                            "content": prompt,
+                            "images": [
+                                base64.b64encode(image).decode("ascii")
+                                for image in vision_images
+                            ],
+                        },
+                    ],
+                    format=GroundedAnswer.model_json_schema(),
+                    options={"temperature": 0.1, "num_predict": 256},
                 )
+                payload = GroundedAnswer.model_validate_json(
+                    response.message.content
+                )
+            except (httpx.TimeoutException, ollama.ResponseError):
+                fallback_prompt = (
+                    format_answer_prompt(
+                        visual_description=(
+                            "La photo jointe n'a pas pu être analysée visuellement."
+                        ),
+                        image_labels=(
+                            "(aucune : le modèle texte ne reçoit pas d'image)"
+                        ),
+                    )
+                    + "\n\nL'analyse visuelle a échoué ou dépassé son délai. "
+                    "Tu ne reçois "
+                    "pas la photo : réponds uniquement à partir des sources "
+                    "documentaires récupérées et signale cette limite. Si le texte "
+                    "de la page associée décrit les composants ou leur ordre, "
+                    "utilise ces éléments pour répondre au lieu de déclarer "
+                    "l'information absente parce que l'image n'a pas été analysée."
+                )
+                payload = generate_with_text_model(fallback_prompt)
+                payload = payload.model_copy(
+                    update={
+                        "uncertainties": [
+                            *payload.uncertainties,
+                            "La photo n'a pas pu être analysée visuellement; "
+                            "la réponse s'appuie uniquement sur les sources "
+                            "documentaires récupérées.",
+                        ]
+                    }
+                )
+        else:
+            payload = generate_with_text_model(prompt)
         payload = _ensure_requested_figure_citation(
             payload,
             state["question"],
             sources,
         )
+        payload = _ensure_answer_citation(payload, sources)
         parsed = validate_answer_payload(payload, sources)
         return {"answer": parsed}
 
     workflow = StateGraph(RagState)
-    workflow.add_node("analyze_image", analyze_image)
     workflow.add_node("retrieve_sources", retrieve_sources)
     workflow.add_node("generate_answer", generate_answer)
-    workflow.add_edge(START, "analyze_image")
-    workflow.add_edge("analyze_image", "retrieve_sources")
+    workflow.add_edge(START, "retrieve_sources")
     workflow.add_edge("retrieve_sources", "generate_answer")
     workflow.add_edge("generate_answer", END)
     result = workflow.compile().invoke(

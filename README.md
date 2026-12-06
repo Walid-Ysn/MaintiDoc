@@ -11,7 +11,7 @@ MaintiDoc est une aide documentaire expérimentale. Il ne pilote aucun équipeme
 - Embeddings CLIP image et texte multilingue dans une table PGVector séparée, avec fusion des résultats textuels et visuels par Reciprocal Rank Fusion.
 - Embeddings textuels locaux multilingues (`sentence-transformers/paraphrase-multilingual-MiniLM-L12-v2` par défaut) et stockage PGVector.
 - Interface de chat avec historique de conversation et ajout d'une photo.
-- Workflow borné LangGraph : analyse visuelle facultative, recherche documentaire, transmission des figures retenues au modèle vision, génération JSON validée par Pydantic et rejet des identifiants de citation absents des résultats.
+- Workflow borné LangGraph : recherche documentaire, analyse de la photo jointe pendant la génération de la réponse (sans appel vision de pré-description), transmission des figures retenues au modèle vision, génération JSON validée par Pydantic et rejet des identifiants de citation absents des résultats. Si le modèle omet des citations, en invente ou ne cite pas les pages pertinentes, les références récupérées sont complétées automatiquement et cette limite est signalée.
 - Prompts actifs versionnés dans `prompts/`.
 - Références affichant identifiant, document, page, type de contenu et figure source le cas échéant.
 - OCR facultatif pour les PDF numérisés si Tesseract est installé.
@@ -50,7 +50,8 @@ Les paramètres sont définis dans `.env` (ne pas y placer de secrets destinés 
 
 - `OLLAMA_LLM_MODEL` : modèle de réponse textuelle.
 - `OLLAMA_VISION_MODEL` : modèle vision-langage utilisé pour décrire les figures et analyser les photos.
-- `MODEL_TIMEOUT_SECONDS` : délai maximal des appels Ollama (300 secondes par défaut).
+- `MODEL_TIMEOUT_SECONDS` : délai maximal des appels Ollama (650 secondes par défaut).
+- `VISION_TIMEOUT_SECONDS` : délai maximal de l'analyse visuelle en conversation (30 secondes par défaut). En cas de dépassement, l'application tente une réponse de repli fondée uniquement sur les sources documentaires récupérées.
 - `EMBED_MODEL` et `EMBED_DIM` : modèle et dimension des embeddings textuels; ils doivent correspondre à la table PGVector textuelle.
 - `CLIP_IMAGE_MODEL`, `CLIP_TEXT_MODEL`, `CLIP_EMBED_DIM` et `PGVECTOR_CLIP_TABLE` : encodeur image, encodeur texte multilingue aligné, dimension et table PGVector dédiés à la recherche visuelle.
 - `ENABLE_OCR=true` : tente l'OCR local pour les pages sans texte; Tesseract et les langues configurées dans `OCR_LANGUAGE` doivent être installés.
@@ -111,6 +112,7 @@ en veillant à ne pas inclure de données confidentielles.
 | --- | --- | --- | --- | --- | --- |
 | 2026-12-06 | Recherche textuelle — « Pourquoi le Transformer peut-il traiter les séquences sans récurrence, et quel mécanisme utilise-t-il à la place ? » | `attentionisallyouneed.pdf`; modèles/configuration non notés | Partiellement : l'attention est correctement identifiée, mais certains détails sur l'enchaînement des couches sont mélangés. | Attendu : passage expliquant la parallélisation et l'attention; sources visibles p. 2 (texte), p. 3 et p. 4 (figures). | L'interface annonce 4 sources; les captures permettent d'en identifier 3. |
 | 2026-12-06 | Question textuelle — « À quoi servent les encodages positionnels dans le Transformer ? » | `attentionisallyouneed.pdf`; modèles/configuration non notés | Partiellement : l'explication initiale sur l'ajout d'information de position est pertinente, mais la réponse dérive ensuite vers des détails de la table 3 sur `dk` et les variantes d'encodage. | Source citée : p. 9 (texte, table 3) et p. 4 (figure d'attention multi-têtes). La p. 9 apporte un contexte sur les variantes d'encodage, mais ne justifie pas à elle seule toute l'explication; la figure p. 4 est peu pertinente pour la question. | 3 sources affichées dans l'interface; vérifier la réponse contre le passage du PDF sur les encodages positionnels. |
+| 2026-12-06 | Figure avec image jointe — « Expliquez cette figure » | `attentionisallyouneed.pdf`; modèles/configuration non visibles sur les captures | Partiellement : la réponse décrit les piles encodeur/décodeur et leurs sous-couches, mais la formulation de la sous-couche feed-forward est imprécise. | Essai local : texte des p. 2–3 et figure p. 3; vérifier que l'interface cite bien les deux pages. | Deux captures : l'image jointe puis la réponse; les références et l'avertissement éventuel ne sont pas visibles dans la capture de la réponse. |
 | À compléter | Reformulation | À compléter | À compléter | À compléter | À compléter |
 | À compléter | Figure demandée | À compléter | À compléter | À compléter | À compléter |
 | À compléter | Recherche par image | À compléter | À compléter | À compléter | À compléter |
@@ -137,6 +139,14 @@ en veillant à ne pas inclure de données confidentielles.
 
 </details>
 
+<details>
+<summary>Captures de l'essai 3 — « Expliquez cette figure »</summary>
+
+![Figure de la page 3 jointe à la question](docs/captures/Screenshot%202026-12-06%20225948.png)
+
+![Réponse générée pour la figure du Transformer](docs/captures/Screenshot%202026-12-06%20230001.png)
+
+</details>
 <details>
 <summary>Captures de l'essai 2 — encodages positionnels</summary>
 

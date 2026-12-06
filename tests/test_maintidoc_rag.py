@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import hashlib
+import io
 import json
 import tempfile
 import unittest
@@ -8,6 +10,7 @@ from types import SimpleNamespace
 from typing import Any
 from unittest.mock import patch
 
+import httpx
 import pymupdf
 import numpy as np
 from PIL import Image
@@ -15,9 +18,14 @@ from PIL import Image
 from maintidoc_rag import (
     GroundedAnswer,
     _format_table,
+    _ensure_answer_citation,
+    _extract_pdf_page_sources,
     _ensure_requested_figure_citation,
     _is_full_page_image_source,
     _merge_ranked_sources,
+    _find_matching_image_source,
+    _prioritize_image_page_sources,
+    _retrieve_image_page_text,
     _should_use_vision_model,
     _source_from_hit,
     _clip_search,
@@ -25,11 +33,25 @@ from maintidoc_rag import (
     build_visual_index,
     extract_pdf,
     load_prompt,
+    prepare_uploaded_image,
     validate_answer,
 )
 
 
 class GroundedAnswerTests(unittest.TestCase):
+    def test_prepare_uploaded_image_verifies_png_before_creating_preview(self) -> None:
+        image_buffer = io.BytesIO()
+        Image.new("RGB", (16, 8), color="orange").save(
+            image_buffer,
+            format="PNG",
+        )
+
+        preview_bytes = prepare_uploaded_image(image_buffer.getvalue(), max_pixels=128)
+
+        with Image.open(io.BytesIO(preview_bytes)) as preview:
+            self.assertEqual(preview.format, "JPEG")
+            self.assertEqual(preview.size, (16, 8))
+
     def test_explicit_figure_display_adds_only_a_real_figure_citation(self) -> None:
         answer = GroundedAnswer(
             status="answered",
@@ -58,6 +80,142 @@ class GroundedAnswerTests(unittest.TestCase):
         self.assertEqual(updated.citation_ids, ["text-source", "figure-source"])
         self.assertTrue(_is_full_page_image_source(sources[0]))
         self.assertFalse(_is_full_page_image_source(sources[1]))
+
+    def test_answer_without_citations_uses_a_retrieved_text_source(self) -> None:
+        answer = GroundedAnswer(status="answered", answer="Réponse tirée du manuel.")
+        sources = [
+            {"citation_id": "figure-source", "content_type": "image"},
+            {"citation_id": "text-source", "content_type": "text"},
+        ]
+
+        updated = _ensure_answer_citation(answer, sources)
+
+        self.assertEqual(updated.citation_ids, ["text-source"])
+        self.assertIn("automatiquement", updated.uncertainties[0])
+
+    def test_answer_with_unknown_citation_is_replaced_by_a_retrieved_source(self) -> None:
+        answer = GroundedAnswer(
+            status="answered",
+            answer="Réponse tirée du manuel.",
+            citation_ids=["invented-source"],
+        )
+        sources = [{"citation_id": "text-source", "content_type": "text"}]
+
+        updated = _ensure_answer_citation(answer, sources)
+
+        self.assertEqual(updated.citation_ids, ["text-source"])
+        self.assertIn("complétées automatiquement", updated.uncertainties[0])
+
+    def test_image_answer_automatically_cites_its_page_and_previous_page(self) -> None:
+        answer = GroundedAnswer(status="answered", answer="Résumé.")
+        sources = [
+            {
+                "citation_id": "figure-p3",
+                "document_id": "manual",
+                "file_name": "manual.pdf",
+                "page": "3",
+                "content_type": "image",
+            },
+            {
+                "citation_id": "text-p3",
+                "document_id": "manual",
+                "file_name": "manual.pdf",
+                "page": "3",
+                "content_type": "text",
+            },
+            {
+                "citation_id": "text-p2",
+                "document_id": "manual",
+                "file_name": "manual.pdf",
+                "page": "2",
+                "content_type": "text",
+            },
+            {
+                "citation_id": "unrelated-text",
+                "document_id": "other",
+                "file_name": "other.pdf",
+                "page": "1",
+                "content_type": "text",
+            },
+        ]
+
+        updated = _ensure_answer_citation(answer, sources)
+
+        self.assertEqual(updated.citation_ids, ["text-p3", "text-p2"])
+        partially_cited = _ensure_answer_citation(
+            answer.model_copy(update={"citation_ids": ["text-p3"]}),
+            sources,
+        )
+        self.assertEqual(partially_cited.citation_ids, ["text-p3", "text-p2"])
+
+    def test_attached_image_prioritizes_sources_from_its_matched_page(self) -> None:
+        page_three_text = {
+            "citation_id": "page-three-text",
+            "document_id": "manual",
+            "file_name": "manual.pdf",
+            "page": "3",
+        }
+        page_four_text = {
+            "citation_id": "page-four-text",
+            "document_id": "manual",
+            "file_name": "manual.pdf",
+            "page": "4",
+        }
+        page_two_text = {
+            "citation_id": "page-two-text",
+            "document_id": "manual",
+            "file_name": "manual.pdf",
+            "page": "2",
+        }
+        matched_image = {
+            "citation_id": "page-three-image",
+            "document_id": "manual",
+            "file_name": "manual.pdf",
+            "page": "3",
+            "content_type": "image",
+        }
+
+        prioritized = _prioritize_image_page_sources(
+            [page_four_text, page_two_text, page_three_text, matched_image],
+            matched_image,
+            restrict_to_image_page=True,
+            include_previous_page=True,
+        )
+
+        self.assertEqual(
+            [source["citation_id"] for source in prioritized],
+            ["page-three-text", "page-three-image", "page-two-text"],
+        )
+
+    def test_uploaded_figure_matches_its_extracted_source_after_jpeg_preview(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            matching_path = root / "matching.png"
+            decoy_path = root / "decoy.png"
+            Image.new("RGB", (40, 30), color="orange").save(matching_path)
+            Image.new("RGB", (40, 30), color="blue").save(decoy_path)
+            uploaded = prepare_uploaded_image(
+                matching_path.read_bytes(),
+                max_pixels=1200,
+            )
+            matching_source = {
+                "citation_id": "matching",
+                "content_type": "image",
+                "image_path": str(matching_path),
+            }
+            decoy_source = {
+                "citation_id": "decoy",
+                "content_type": "image",
+                "image_path": str(decoy_path),
+            }
+
+            match = _find_matching_image_source(
+                uploaded,
+                [decoy_source, matching_source],
+                str(root),
+            )
+
+        self.assertEqual(match, matching_source)
 
     def test_source_fusion_excludes_full_page_snapshots(self) -> None:
         page_source = {
@@ -245,12 +403,13 @@ class GroundedAnswerTests(unittest.TestCase):
         self.assertEqual(answer.citation_ids, [source_id])
         self.assertEqual([source["citation_id"] for source in sources], [source_id])
 
-    def test_vision_model_receives_photo_and_retrieved_figure(self) -> None:
-        source_id = "doc-p2-img1"
+    def test_vision_timeout_falls_back_to_text_answer(self) -> None:
+        image_source_id = "doc-p2-img1"
+        text_source_id = "doc-p2-text"
         payload = {
             "status": "answered",
             "answer": "Le voyant est représenté dans le manuel.",
-            "citation_ids": [source_id],
+            "citation_ids": [],
             "uncertainties": [],
             "clarification_question": None,
         }
@@ -260,9 +419,9 @@ class GroundedAnswerTests(unittest.TestCase):
             photo = root / "uploaded-photo.png"
             Image.new("RGB", (10, 10), color="orange").save(source_image)
             Image.new("RGB", (10, 10), color="red").save(photo)
-            node = SimpleNamespace(
+            image_node = SimpleNamespace(
                 metadata={
-                    "element_id": source_id,
+                    "element_id": image_source_id,
                     "document_id": "doc",
                     "file_name": "manual.pdf",
                     "page": "2",
@@ -270,16 +429,33 @@ class GroundedAnswerTests(unittest.TestCase):
                     "image_path": str(source_image),
                     "image_path": str(source_image),
                 },
-                text="Description d'un voyant orange.",
+                text="Figure extraite; description automatique indisponible.",
             )
-            hit = SimpleNamespace(node=node, score=0.9)
+            image_hit = SimpleNamespace(node=image_node, score=0.9)
+            page_text_hit = SimpleNamespace(
+                node=SimpleNamespace(
+                    metadata={
+                        "element_id": text_source_id,
+                        "document_id": "doc",
+                        "file_name": "manual.pdf",
+                        "page": "2",
+                        "content_type": "text",
+                    },
+                    text="The decoder performs attention over the encoder output.",
+                ),
+                score=0.8,
+            )
 
             def retrieve(query: str) -> list[Any]:
-                self.assertTrue(query)
-                return [hit]
+                self.assertEqual(query, "Que signifie le voyant ?")
+                return []
 
             def as_retriever(**kwargs: Any) -> Any:
                 self.assertEqual(kwargs["similarity_top_k"], 5)
+                if "filters" in kwargs:
+                    return SimpleNamespace(
+                        retrieve=lambda query: [page_text_hit]
+                    )
                 return retriever
 
             retriever = SimpleNamespace(retrieve=retrieve)
@@ -288,14 +464,45 @@ class GroundedAnswerTests(unittest.TestCase):
             def vision_chat(**kwargs: Any) -> Any:
                 self.assertEqual(kwargs["model"], "local-test-vision")
                 self.assertEqual(len(kwargs["messages"][1]["images"]), 2)
-                return SimpleNamespace(
-                    message=SimpleNamespace(content=json.dumps(payload))
+                raise httpx.ReadTimeout("vision request timed out")
+
+            def invoke_text(messages: list[Any]) -> dict[str, Any]:
+                self.assertIn("Tu ne reçois pas la photo", messages[1].content)
+                self.assertIn(
+                    "décrit les composants ou leur ordre",
+                    messages[1].content,
                 )
+                self.assertIn(
+                    "(aucune : le modèle texte ne reçoit pas d'image)",
+                    messages[1].content,
+                )
+                self.assertIn(
+                    "The decoder performs attention over the encoder output.",
+                    messages[1].content,
+                )
+                return payload
+
+            structured_model = SimpleNamespace(invoke=invoke_text)
+            fallback_chat = SimpleNamespace(
+                with_structured_output=lambda schema, *, method: structured_model
+            )
 
             with (
                 patch("maintidoc_rag._make_vector_store", return_value=object()),
-                patch("maintidoc_rag._clip_search", return_value=[]),
-                patch("maintidoc_rag.describe_image", return_value="Voyant orange."),
+                patch(
+                    "maintidoc_rag._clip_search",
+                    return_value=[
+                        _source_from_hit(
+                            SimpleNamespace(node=image_node, score=0.9)
+                        )
+                    ],
+                ),
+                patch(
+                    "maintidoc_rag.describe_image",
+                    side_effect=AssertionError(
+                        "A photo jointe ne doit pas déclencher une seconde analyse."
+                    ),
+                ),
                 patch(
                     "llama_index.core.VectorStoreIndex.from_vector_store",
                     return_value=index,
@@ -304,6 +511,7 @@ class GroundedAnswerTests(unittest.TestCase):
                     "ollama.Client",
                     return_value=SimpleNamespace(chat=vision_chat),
                 ),
+                patch("langchain_ollama.ChatOllama", return_value=fallback_chat),
             ):
                 answer, sources = answer_question(
                     "Que signifie le voyant ?",
@@ -313,6 +521,7 @@ class GroundedAnswerTests(unittest.TestCase):
                         "vision_model": "local-test-vision",
                         "retrieval_top_k": 5,
                         "model_timeout": 3,
+                        "vision_timeout": 1,
                         "image_dir": str(root),
                         "max_vision_images": 3,
                         "max_source_image_bytes": 1024 * 1024,
@@ -323,8 +532,13 @@ class GroundedAnswerTests(unittest.TestCase):
                     image_bytes=photo.read_bytes(),
                 )
 
-        self.assertEqual(answer.citation_ids, [source_id])
-        self.assertEqual(sources[0]["citation_id"], source_id)
+        self.assertEqual(answer.citation_ids, [text_source_id])
+        self.assertEqual(
+            {source["citation_id"] for source in sources},
+            {image_source_id, text_source_id},
+        )
+        self.assertIn("n'a pas pu être analysée visuellement", answer.uncertainties[0])
+        self.assertIn("complétées automatiquement", answer.uncertainties[1])
 
     def test_legacy_sources_without_element_ids_receive_a_stable_id(self) -> None:
         node = SimpleNamespace(
@@ -506,6 +720,8 @@ class PdfExtractionTests(unittest.TestCase):
                 )
 
             self.assertEqual(len(searches), 2)
+            self.assertEqual(searches[0], [1, 1, 1, 1])
+            self.assertGreater(searches[1][0], searches[0][0])
             self.assertEqual(len(sources), 1)
             self.assertEqual(sources[0]["citation_id"], "doc-p2-img1")
 
@@ -520,6 +736,144 @@ class PdfExtractionTests(unittest.TestCase):
             ["figure-1", "passage-1"],
         )
         self.assertEqual(merged[0]["score"], 2 / 61)
+
+    def test_repeated_vector_rows_do_not_inflate_a_source_rank(self) -> None:
+        image = {"citation_id": "figure-1", "content_type": "image"}
+        text = {"citation_id": "passage-1", "content_type": "text"}
+
+        merged = _merge_ranked_sources([[image, image, image, text]], top_k=2)
+
+        self.assertEqual([source["citation_id"] for source in merged], ["figure-1", "passage-1"])
+        self.assertEqual(merged[0]["score"], 1 / 61)
+
+    def test_image_source_retrieves_text_from_its_document_page(self) -> None:
+        text_node = SimpleNamespace(
+            metadata={
+                "element_id": "doc-p3-text",
+                "document_id": "doc",
+                "file_name": "manual.pdf",
+                "page": "3",
+                "content_type": "text",
+            },
+            text="The decoder performs attention over the encoder output.",
+            node_id="doc-p3-text",
+        )
+        hit = SimpleNamespace(node=text_node, score=0.8)
+
+        class FakeRetriever:
+            def retrieve(self, query: str) -> list[Any]:
+                self_query = "Explain the encoder and decoder flow."
+                if query != self_query:
+                    raise AssertionError(f"Unexpected page query: {query}")
+                return [hit]
+
+        def as_retriever(**kwargs: Any) -> Any:
+            self.assertEqual(kwargs["similarity_top_k"], 3)
+            filters = kwargs["filters"].filters
+            self.assertEqual(
+                [(item.key, item.value) for item in filters],
+                [
+                    ("file_name", "manual.pdf"),
+                    ("page", "3"),
+                    ("content_type", "text"),
+                ],
+            )
+            return FakeRetriever()
+
+        sources = _retrieve_image_page_text(
+            SimpleNamespace(as_retriever=as_retriever),
+            [
+                {
+                    "citation_id": "doc-p3-img1",
+                    "file_name": "manual.pdf",
+                    "page": "3",
+                    "content_type": "image",
+                }
+            ],
+            "Explain the encoder and decoder flow.",
+            top_k=3,
+        )
+
+        self.assertEqual([source["citation_id"] for source in sources], ["doc-p3-text"])
+        self.assertIn("encoder output", sources[0]["text"])
+
+    def test_extracts_local_pdf_pages_only_when_document_hash_matches(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            data_dir = root / "data"
+            image_dir = root / "extracted_images"
+            data_dir.mkdir()
+            image_dir.mkdir()
+            pdf_path = data_dir / "manual.pdf"
+            document = pymupdf.open()
+            document.new_page().insert_text((72, 72), "Encoder architecture.")
+            document.new_page().insert_text((72, 72), "Decoder architecture.")
+            document.save(pdf_path)
+            document.close()
+            document_id = hashlib.sha256(pdf_path.read_bytes()).hexdigest()[:20]
+            image_source = {
+                "document_id": document_id,
+                "file_name": pdf_path.name,
+            }
+
+            sources = _extract_pdf_page_sources(
+                image_source,
+                [2, 1],
+                str(image_dir),
+            )
+            mismatched_sources = _extract_pdf_page_sources(
+                {**image_source, "document_id": "wrong-document"},
+                [1],
+                str(image_dir),
+            )
+
+        self.assertEqual(
+            [source["page"] for source in sources],
+            ["2", "1"],
+        )
+        self.assertIn("Decoder architecture.", sources[0]["text"])
+        self.assertEqual(mismatched_sources, [])
+
+    def test_exact_image_match_can_retrieve_text_from_previous_page(self) -> None:
+        hits_by_page = {}
+        for page in ("2", "3"):
+            node = SimpleNamespace(
+                metadata={
+                    "element_id": f"doc-p{page}-text",
+                    "document_id": "doc",
+                    "file_name": "manual.pdf",
+                    "page": page,
+                    "content_type": "text",
+                },
+                text=f"Text from page {page}.",
+                node_id=f"doc-p{page}-text",
+            )
+            hits_by_page[page] = [SimpleNamespace(node=node, score=0.8)]
+
+        def as_retriever(**kwargs: Any) -> Any:
+            filters = kwargs["filters"].filters
+            page = next(item.value for item in filters if item.key == "page")
+            return SimpleNamespace(retrieve=lambda query: hits_by_page[page])
+
+        sources = _retrieve_image_page_text(
+            SimpleNamespace(as_retriever=as_retriever),
+            [
+                {
+                    "citation_id": "doc-p3-img1",
+                    "file_name": "manual.pdf",
+                    "page": "3",
+                    "content_type": "image",
+                }
+            ],
+            "Explain the encoder and decoder flow.",
+            top_k=3,
+            include_previous_page=True,
+        )
+
+        self.assertEqual(
+            [source["citation_id"] for source in sources],
+            ["doc-p3-text", "doc-p2-text"],
+        )
 
     def test_formats_extracted_table_rows(self) -> None:
         formatted = _format_table([["Élément", "Valeur"], ["Température", "80 °C"]])

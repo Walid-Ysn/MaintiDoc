@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import hashlib
-import io
 import os
 from pathlib import Path
 from typing import Any
@@ -16,6 +15,7 @@ from maintidoc_rag import (
     build_visual_index,
     check_connection,
     extract_pdf,
+    prepare_uploaded_image,
 )
 
 load_dotenv()
@@ -69,7 +69,8 @@ def get_settings() -> dict[str, Any]:
             "sentence-transformers/clip-ViT-B-32-multilingual-v1",
         ),
         "retrieval_top_k": int(os.getenv("RETRIEVAL_TOP_K", "5")),
-        "model_timeout": float(os.getenv("MODEL_TIMEOUT_SECONDS", "300")),
+        "model_timeout": float(os.getenv("MODEL_TIMEOUT_SECONDS", "650")),
+        "vision_timeout": float(os.getenv("VISION_TIMEOUT_SECONDS", "30")),
         "max_pdf_pages": int(os.getenv("MAX_PDF_PAGES", "50")),
         "max_images_per_pdf": int(os.getenv("MAX_IMAGES_PER_PDF", "50")),
         "max_pdf_bytes": int(os.getenv("MAX_PDF_SIZE_MB", "25")) * 1024 * 1024,
@@ -152,6 +153,8 @@ with st.sidebar:
     st.code(
         f"LLM : {settings['llm_model']}\n"
         f"Vision : {settings['vision_model']}\n"
+        f"Délai texte : {settings['model_timeout']:g} s\n"
+        f"Délai vision : {settings['vision_timeout']:g} s\n"
         f"Embeddings texte : {settings['embed_model']}\n"
         f"CLIP : {settings['clip_text_model']}\n"
         f"PGVector : {settings['db_host']}:{settings['db_port']}"
@@ -302,24 +305,10 @@ if submission:
             try:
                 from PIL import Image, UnidentifiedImageError
 
-                with Image.open(attached) as uploaded_image:
-                    if uploaded_image.format not in {"JPEG", "PNG", "WEBP"}:
-                        raise ValueError("Formats acceptés : JPEG, PNG et WEBP.")
-                    if uploaded_image.width * uploaded_image.height > settings["max_photo_pixels"]:
-                        raise ValueError(
-                            "La photo dépasse la limite de pixels configurée."
-                        )
-                    preview = uploaded_image.copy()
-                    preview.thumbnail((1000, 1000))
-                    preview_buffer = io.BytesIO()
-                    preview.convert("RGB").save(
-                        preview_buffer,
-                        format="JPEG",
-                        quality=75,
-                        optimize=True,
-                    )
-                    image_preview = preview_buffer.getvalue()
-                    uploaded_image.verify()
+                image_preview = prepare_uploaded_image(
+                    image_bytes,
+                    settings["max_photo_pixels"],
+                )
             except (
                 UnidentifiedImageError,
                 Image.DecompressionBombError,
@@ -398,11 +387,11 @@ if submission:
                 del st.session_state["messages"][:-40]
             except httpx.TimeoutException:
                 st.error(
-                    "Ollama n'a pas répondu avant le délai de "
-                    f"{settings['model_timeout']:g} s. Réessayez sans photo "
-                    "ou demande d'analyse visuelle détaillée, choisissez un "
-                    "modèle plus léger, ou augmentez MODEL_TIMEOUT_SECONDS "
-                    "dans .env. Aucune réindexation n'est nécessaire."
+                    "Ollama n'a pas répondu avant le délai actif de "
+                    f"{settings['model_timeout']:g} s pour le modèle texte. "
+                    "Vérifiez les délais affichés dans la barre latérale. Après "
+                    "toute modification de .env, arrêtez puis relancez Streamlit. "
+                    "Aucune réindexation n'est nécessaire."
                 )
             except Exception as exc:
                 st.error(
