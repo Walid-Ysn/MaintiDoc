@@ -13,8 +13,12 @@ import numpy as np
 from PIL import Image
 
 from maintidoc_rag import (
+    GroundedAnswer,
     _format_table,
+    _ensure_requested_figure_citation,
+    _is_full_page_image_source,
     _merge_ranked_sources,
+    _should_use_vision_model,
     _source_from_hit,
     _clip_search,
     answer_question,
@@ -26,6 +30,94 @@ from maintidoc_rag import (
 
 
 class GroundedAnswerTests(unittest.TestCase):
+    def test_explicit_figure_display_adds_only_a_real_figure_citation(self) -> None:
+        answer = GroundedAnswer(
+            status="answered",
+            answer="La figure présente l'architecture.",
+            citation_ids=["text-source"],
+        )
+        sources = [
+            {
+                "citation_id": "page-source",
+                "content_type": "image",
+                "image_path": r"C:\manual\doc_p1_page.png",
+            },
+            {
+                "citation_id": "figure-source",
+                "content_type": "image",
+                "image_path": r"C:\manual\doc_p3_img1.png",
+            },
+        ]
+
+        updated = _ensure_requested_figure_citation(
+            answer,
+            "Montre-moi uniquement la figure 1.",
+            sources,
+        )
+
+        self.assertEqual(updated.citation_ids, ["text-source", "figure-source"])
+        self.assertTrue(_is_full_page_image_source(sources[0]))
+        self.assertFalse(_is_full_page_image_source(sources[1]))
+
+    def test_source_fusion_excludes_full_page_snapshots(self) -> None:
+        page_source = {
+            "citation_id": "doc-p1-page",
+            "content_type": "image",
+            "image_path": r"C:\manual\extracted_images\doc_p1_page.png",
+        }
+        figure_source = {
+            "citation_id": "doc-p3-figure1",
+            "content_type": "image",
+            "image_path": r"C:\manual\extracted_images\doc_p3_img1.png",
+        }
+
+        sources = _merge_ranked_sources(
+            [[page_source, figure_source]],
+            top_k=5,
+        )
+
+        self.assertEqual(
+            [source["citation_id"] for source in sources],
+            ["doc-p3-figure1"],
+        )
+
+    def test_vision_model_is_reserved_for_visual_questions_and_images(self) -> None:
+        self.assertFalse(
+            _should_use_vision_model(
+                "Quel problème l'attention résout-elle ? Cite les pages.",
+                [],
+                None,
+            )
+        )
+        self.assertFalse(
+            _should_use_vision_model(
+                "Explique la figure 1 et le tableau 1, puis cite les sources.",
+                [],
+                None,
+            )
+        )
+        self.assertTrue(
+            _should_use_vision_model("Décris la figure 2 en détail.", [], None)
+        )
+        self.assertTrue(
+            _should_use_vision_model("Quelle est la couleur de la flèche ?", [], None)
+        )
+        self.assertTrue(_should_use_vision_model("Compare ces éléments.", [], b"photo"))
+        self.assertTrue(
+            _should_use_vision_model(
+                "Et que signifie-t-elle ?",
+                [{"role": "user", "content": "Décris cette image."}],
+                None,
+            )
+        )
+        self.assertFalse(
+            _should_use_vision_model(
+                "Et que compare-t-il ?",
+                [{"role": "user", "content": "Explique la figure 1."}],
+                None,
+            )
+        )
+
     def test_prompts_are_versioned_and_define_all_answer_inputs(self) -> None:
         prompt = load_prompt("answer_v1")
 
@@ -277,6 +369,12 @@ class PdfExtractionTests(unittest.TestCase):
                 "enable_ocr": False,
                 "vision_model": "local-test-vision",
             }
+            description_calls: list[bytes] = []
+
+            def describe_image(data: bytes) -> str:
+                description_calls.append(data)
+                return "Un témoin orange est visible."
+
             nodes, figures, warnings = extract_pdf(
                 pdf_path,
                 root / "extracted",
@@ -284,9 +382,7 @@ class PdfExtractionTests(unittest.TestCase):
                     **settings,
                     "max_images_per_pdf": 10,
                 },
-                image_describer=lambda data: (
-                    "Un témoin orange est visible." if data else ""
-                ),
+                image_describer=describe_image,
             )
 
             self.assertFalse(warnings)
@@ -302,6 +398,38 @@ class PdfExtractionTests(unittest.TestCase):
             self.assertEqual(image_node.metadata["page"], "1")
             table_node = next(node for node in nodes if node.metadata["content_type"] == "table")
             self.assertIn("Température", table_node.text)
+            self.assertEqual(len(description_calls), 1)
+
+            cached_nodes, cached_figures, cached_warnings = extract_pdf(
+                pdf_path,
+                root / "extracted",
+                {
+                    **settings,
+                    "max_images_per_pdf": 10,
+                },
+                image_describer=describe_image,
+            )
+            self.assertFalse(cached_warnings)
+            self.assertEqual(len(description_calls), 1)
+            self.assertEqual(cached_figures[0]["description"], figures[0]["description"])
+            cached_image_node = next(
+                node
+                for node in cached_nodes
+                if node.metadata["content_type"] == "image"
+            )
+            self.assertEqual(cached_image_node.text, image_node.text)
+
+            extract_pdf(
+                pdf_path,
+                root / "extracted",
+                {
+                    **settings,
+                    "vision_model": "different-vision-model",
+                    "max_images_per_pdf": 10,
+                },
+                image_describer=describe_image,
+            )
+            self.assertEqual(len(description_calls), 2)
 
             class FakeClipModel:
                 def get_sentence_embedding_dimension(self) -> int:
@@ -355,6 +483,7 @@ class PdfExtractionTests(unittest.TestCase):
             searches: list[list[float]] = []
 
             def query(vector_query: Any) -> Any:
+                self.assertEqual(vector_query.similarity_top_k, 12)
                 searches.append(vector_query.query_embedding)
                 return SimpleNamespace(nodes=[node], similarities=[0.9])
 

@@ -2,6 +2,8 @@ from __future__ import annotations
 
 import base64
 import hashlib
+import json
+import re
 import uuid
 from collections import Counter
 from collections.abc import Callable, Sequence
@@ -14,6 +16,26 @@ from pydantic import BaseModel, Field
 
 ImageDescriber = Callable[[bytes], str]
 PROMPT_DIR = Path(__file__).parent / "prompts"
+_VISUAL_INSPECTION_ACTIONS = re.compile(
+    r"\b(?:d[eé]cris?|d[eé]crire|analyses?|analyser|examines?|examiner|"
+    r"observes?|observer|identifies?|identifier|rep[eè]res?|rep[eè]rer|"
+    r"compare|comparer|interpr[eè]tes?|interpr[eè]ter)\b.{0,60}\b"
+    r"(?:image|images|figure|figures|photo|photos|photographie|photographies|"
+    r"illustration|illustrations|sch[eé]ma|sch[eé]mas|diagramme|diagrammes|"
+    r"graphique|graphiques|picture|pictures|chart|charts)\b",
+    re.IGNORECASE,
+)
+_VISUAL_DETAIL_TERMS = re.compile(
+    r"\b(?:couleur|couleurs|fl[eè]che|fl[eè]ches|forme|formes|disposition|"
+    r"orientation|visuellement|arrière-plan|premier plan)\b",
+    re.IGNORECASE,
+)
+_FIGURE_DISPLAY_REQUEST = re.compile(
+    r"\b(?:montre(?:-moi)?|affiche(?:-moi)?|pr[eé]sente(?:-moi)?|show|display)\b"
+    r".{0,80}\b(?:figure|figures|image|images|illustration|illustrations|"
+    r"sch[eé]ma|sch[eé]mas|diagramme|diagrammes)\b",
+    re.IGNORECASE,
+)
 
 
 class GroundedAnswer(BaseModel):
@@ -26,7 +48,7 @@ class GroundedAnswer(BaseModel):
 
 class RagState(TypedDict, total=False):
     question: str
-    history: list[dict[str, str]]
+    history: list[dict[str, Any]]
     image_bytes: bytes | None
     visual_description: str
     sources: list[dict[str, Any]]
@@ -85,6 +107,53 @@ def describe_image(image_bytes: bytes, settings: dict[str, Any]) -> str:
 
 def _stable_id(*parts: str) -> str:
     return str(uuid.uuid5(uuid.NAMESPACE_URL, ":".join(parts)))
+
+
+def _read_description_cache(
+    cache_path: Path,
+    image_digest: str,
+    vision_model: str,
+) -> tuple[str | None, str | None]:
+    if not cache_path.exists():
+        return None, None
+    try:
+        cache = json.loads(cache_path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as exc:
+        return None, f"Cache de description illisible ({exc}); régénération."
+
+    if not isinstance(cache, dict):
+        return None, "Cache de description invalide; régénération."
+
+    description = cache.get("description")
+    if (
+        cache.get("image_sha256") != image_digest
+        or cache.get("vision_model") != vision_model
+        or not isinstance(description, str)
+        or not description.strip()
+    ):
+        return None, None
+    return description.strip(), None
+
+
+def _write_description_cache(
+    cache_path: Path,
+    image_digest: str,
+    vision_model: str,
+    description: str,
+) -> None:
+    temporary_path = cache_path.with_name(f"{cache_path.name}.tmp")
+    temporary_path.write_text(
+        json.dumps(
+            {
+                "image_sha256": image_digest,
+                "vision_model": vision_model,
+                "description": description,
+            },
+            ensure_ascii=False,
+        ),
+        encoding="utf-8",
+    )
+    temporary_path.replace(cache_path)
 
 
 def _format_table(rows: Sequence[Sequence[Any]]) -> str:
@@ -190,10 +259,11 @@ def extract_pdf(
             if not image_entries and page.get_drawings():
                 if len(figures) < max_images:
                     image_path = image_dir / f"{document_id}_p{page_number}_page.png"
-                    page.get_pixmap(
-                        matrix=pymupdf.Matrix(1.5, 1.5),
-                        alpha=False,
-                    ).save(image_path)
+                    if not image_path.is_file():
+                        page.get_pixmap(
+                            matrix=pymupdf.Matrix(1.5, 1.5),
+                            alpha=False,
+                        ).save(image_path)
                     image_entries.append((0, 1))
                 elif not image_limit_warned:
                     warnings.append(
@@ -224,7 +294,8 @@ def extract_pdf(
                     image_path = image_dir / (
                         f"{document_id}_p{page_number}_img{image_index}.{extension}"
                     )
-                    image_path.write_bytes(image_bytes)
+                    if not image_path.is_file() or image_path.read_bytes() != image_bytes:
+                        image_path.write_bytes(image_bytes)
                 else:
                     image_path = image_dir / f"{document_id}_p{page_number}_page.png"
                     image_bytes = image_path.read_bytes()
@@ -243,10 +314,38 @@ def extract_pdf(
                     "file_name": pdf_path.name,
                     "indexed": False,
                 }
+                image_digest = hashlib.sha256(image_bytes).hexdigest()
+                description_cache = image_path.with_name(
+                    f"{image_path.name}.description.json"
+                )
                 try:
-                    description = describer(image_bytes).strip()
+                    description, cache_warning = _read_description_cache(
+                        description_cache,
+                        image_digest,
+                        str(settings["vision_model"]),
+                    )
+                    if cache_warning:
+                        warnings.append(
+                            f"Figure page {page_number}: {cache_warning}"
+                        )
+                    generated_description = description is None
+                    if description is None:
+                        description = describer(image_bytes).strip()
                     if not description:
                         raise RuntimeError("Le modèle n'a renvoyé aucune description.")
+                    if generated_description:
+                        try:
+                            _write_description_cache(
+                                description_cache,
+                                image_digest,
+                                str(settings["vision_model"]),
+                                description,
+                            )
+                        except OSError as exc:
+                            warnings.append(
+                                f"Description de la figure page {page_number} "
+                                f"non mise en cache: {exc}"
+                            )
                     figure["description"] = description
                     figure["indexed"] = True
                     nodes.append(
@@ -436,11 +535,12 @@ def _clip_search(
         embeddings.append(image_embedding)
 
     ranked: list[list[dict[str, Any]]] = []
+    candidate_top_k = max(int(settings["retrieval_top_k"]) * 4, int(settings["retrieval_top_k"]))
     for embedding in embeddings:
         result = store.query(
             VectorStoreQuery(
                 query_embedding=embedding,
-                similarity_top_k=int(settings["retrieval_top_k"]),
+                similarity_top_k=candidate_top_k,
             )
         )
         hits = []
@@ -462,6 +562,8 @@ def _merge_ranked_sources(
     fused_scores: dict[str, float] = {}
     for results in result_lists:
         for rank, source in enumerate(results, start=1):
+            if _is_full_page_image_source(source):
+                continue
             citation_id = source["citation_id"]
             by_id.setdefault(citation_id, source)
             fused_scores[citation_id] = fused_scores.get(citation_id, 0.0) + 1 / (
@@ -477,6 +579,42 @@ def _merge_ranked_sources(
         {**by_id[citation_id], "score": fused_scores[citation_id]}
         for citation_id in ordered_ids
     ]
+
+
+def _is_full_page_image_source(source: dict[str, Any]) -> bool:
+    image_path = source.get("image_path")
+    return bool(
+        source.get("content_type") == "image"
+        and image_path
+        and Path(image_path).name.casefold().endswith("_page.png")
+    )
+
+
+def _ensure_requested_figure_citation(
+    answer: GroundedAnswer,
+    question: str,
+    sources: list[dict[str, Any]],
+) -> GroundedAnswer:
+    if not _FIGURE_DISPLAY_REQUEST.search(question):
+        return answer
+
+    figure_source = next(
+        (
+            source
+            for source in sources
+            if source.get("content_type") == "image"
+            and source.get("image_path")
+            and not _is_full_page_image_source(source)
+        ),
+        None,
+    )
+    if figure_source is None or figure_source["citation_id"] in answer.citation_ids:
+        return answer
+    return answer.model_copy(
+        update={
+            "citation_ids": [*answer.citation_ids, figure_source["citation_id"]]
+        }
+    )
 
 
 def check_connection(uri: str) -> None:
@@ -556,7 +694,7 @@ def _prepare_vision_context(
 
     def prepare(data: bytes, label: str) -> None:
         with Image.open(BytesIO(data)) as image:
-            image.thumbnail((1024, 1024))
+            image.thumbnail((768, 768))
             output = BytesIO()
             image.convert("RGB").save(
                 output,
@@ -589,6 +727,28 @@ def _prepare_vision_context(
         )
 
     return images, labels
+
+
+def _should_use_vision_model(
+    question: str,
+    history: Sequence[dict[str, Any]],
+    image_bytes: bytes | None,
+) -> bool:
+    if image_bytes or (
+        _VISUAL_INSPECTION_ACTIONS.search(question)
+        or _VISUAL_DETAIL_TERMS.search(question)
+    ):
+        return True
+
+    return any(
+        message.get("role") == "user"
+        and (
+            message.get("image_bytes")
+            or _VISUAL_INSPECTION_ACTIONS.search(str(message.get("content", "")))
+            or _VISUAL_DETAIL_TERMS.search(str(message.get("content", "")))
+        )
+        for message in history[-2:]
+    )
 
 
 def answer_question(
@@ -664,9 +824,15 @@ def answer_question(
                 )
             }
 
+        history = state.get("history") or []
+        use_vision_model = _should_use_vision_model(
+            state["question"],
+            history,
+            state.get("image_bytes"),
+        )
         vision_images, vision_labels = _prepare_vision_context(
             state.get("image_bytes"),
-            sources,
+            sources if use_vision_model else [],
             settings,
         )
         context = "\n\n".join(
@@ -674,7 +840,7 @@ def answer_question(
             f"page {source['page']}, type {source['content_type']}:\n{source['text']}"
             for source in sources
         )
-        recent_history = (state.get("history") or [])[-6:]
+        recent_history = history[-6:]
         conversation = "\n".join(
             f"{message['role']}: {message['content']}" for message in recent_history
         )
@@ -710,7 +876,7 @@ def answer_question(
                     },
                 ],
                 format=GroundedAnswer.model_json_schema(),
-                options={"temperature": 0.1},
+                options={"temperature": 0.1, "num_predict": 256},
             )
             payload = GroundedAnswer.model_validate_json(response.message.content)
         else:
@@ -741,6 +907,11 @@ def answer_question(
                     "La sortie structurée LangChain n'est ni un objet Pydantic "
                     "ni un dictionnaire."
                 )
+        payload = _ensure_requested_figure_citation(
+            payload,
+            state["question"],
+            sources,
+        )
         parsed = validate_answer_payload(payload, sources)
         return {"answer": parsed}
 

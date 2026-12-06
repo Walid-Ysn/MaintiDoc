@@ -50,10 +50,13 @@ Les paramètres sont définis dans `.env` (ne pas y placer de secrets destinés 
 
 - `OLLAMA_LLM_MODEL` : modèle de réponse textuelle.
 - `OLLAMA_VISION_MODEL` : modèle vision-langage utilisé pour décrire les figures et analyser les photos.
+- `MODEL_TIMEOUT_SECONDS` : délai maximal des appels Ollama (300 secondes par défaut).
 - `EMBED_MODEL` et `EMBED_DIM` : modèle et dimension des embeddings textuels; ils doivent correspondre à la table PGVector textuelle.
 - `CLIP_IMAGE_MODEL`, `CLIP_TEXT_MODEL`, `CLIP_EMBED_DIM` et `PGVECTOR_CLIP_TABLE` : encodeur image, encodeur texte multilingue aligné, dimension et table PGVector dédiés à la recherche visuelle.
 - `ENABLE_OCR=true` : tente l'OCR local pour les pages sans texte; Tesseract et les langues configurées dans `OCR_LANGUAGE` doivent être installés.
 - `MAX_PDF_SIZE_MB`, `MAX_PDF_PAGES`, `MAX_IMAGES_PER_PDF`, `MAX_PHOTO_PIXELS`, `MAX_VISION_IMAGES`, `MAX_SOURCE_IMAGE_SIZE_MB`, `MODEL_TIMEOUT_SECONDS` et `RETRIEVAL_TOP_K` : limites configurables du prototype.
+
+Les questions qui citent une figure ou un tableau sans demander une inspection visuelle détaillée utilisent les descriptions indexées et le modèle texte. Pour une analyse visuelle explicite, l'application transmet une seule image source par défaut (`MAX_VISION_IMAGES=1`). Après toute modification de `.env`, redémarrez Streamlit.
 
 Les identifiants PostgreSQL par défaut du Compose sont réservés au développement local. Ne pas les utiliser tels quels pour un déploiement partagé.
 
@@ -72,3 +75,63 @@ Exécuter les tests ciblés :
 ```powershell
 .\.venv\Scripts\python.exe -m unittest discover -s tests -v
 ```
+
+### Évaluation manuelle des réponses et des sources
+
+Les tests automatisés vérifient le comportement du code, mais ne mesurent pas la
+qualité des réponses générées par les modèles locaux. Pour documenter cette
+qualité, indexez le même PDF avant chaque série d'essais et consignez les
+résultats observés ci-dessous. Ne supposez pas qu'une réponse est correcte
+uniquement parce qu'elle contient une citation : comparez-la à la page citée.
+
+Pour les essais avec image, joignez une image extraite ou recadrée d'une figure
+du PDF indexé. Gardez cette image identique lorsque vous comparez plusieurs
+configurations. Les références affichées par l'application doivent indiquer le
+document et la page; la photo jointe est une observation utilisateur et ne
+constitue pas une source documentaire.
+
+| Scénario | Question / entrée | Résultat à vérifier |
+| --- | --- | --- |
+| Recherche textuelle | Posez une question factuelle dont la réponse apparaît explicitement dans le texte du PDF. | Réponse conforme au passage; citation du bon document et de la bonne page. |
+| Reformulation | Reposez la même question avec des mots différents, sans reprendre la phrase du PDF. | La source pertinente est retrouvée et la réponse reste fidèle au document. |
+| Figure demandée | Demandez ce qu'illustre une figure ou sur quelle page elle se trouve. | La réponse cite la page de la figure; la figure est visible dans les sources si elle a été retrouvée. |
+| Recherche par image | Joignez une figure du PDF et demandez où elle apparaît ou ce qu'elle représente dans le document. | La recherche retrouve la figure correspondante et cite sa page; vérifiez que l'image affichée correspond bien. |
+| Analyse d'une image | Joignez une photo/figure et demandez une description visuelle ou une comparaison avec le manuel. | La réponse distingue l'observation de l'image des informations documentaires et cite le manuel pour toute affirmation qui en vient. |
+| Information absente | Posez une question dont la réponse ne figure pas dans le PDF. | L'assistant indique que les sources disponibles ne permettent pas de répondre, plutôt que d'inventer une réponse; vérifiez les sources proposées. |
+| Figure non décrite à l'indexation | Si l'indexation affiche « Image extraite..., mais non indexée: timed out », testez une question qui dépend de cette figure. | Notez si la figure a malgré tout été retrouvée par CLIP. Un délai dépassé pour sa description ne garantit pas son indexation textuelle; vérifiez aussi le bilan d'indexation et les sources retournées. |
+
+#### Résultats observés
+
+Complétez une ligne par essai. Notez le nom du PDF, les modèles utilisés et
+les paramètres pertinents (`MODEL_TIMEOUT_SECONDS`, `MAX_VISION_IMAGES`),
+afin de pouvoir comparer les essais. Ajoutez une capture d'écran si utile,
+en veillant à ne pas inclure de données confidentielles.
+
+| Date | Scénario | PDF / modèles | Réponse correcte ? | Source attendue → source citée (page/type) | Notes / capture |
+| --- | --- | --- | --- | --- | --- |
+| 2026-12-06 | Recherche textuelle — « Pourquoi le Transformer peut-il traiter les séquences sans récurrence, et quel mécanisme utilise-t-il à la place ? » | `attentionisallyouneed.pdf`; modèles/configuration non notés | Partiellement : l'attention est correctement identifiée, mais certains détails sur l'enchaînement des couches sont mélangés. | Attendu : passage expliquant la parallélisation et l'attention; sources visibles p. 2 (texte), p. 3 et p. 4 (figures). | L'interface annonce 4 sources; les captures permettent d'en identifier 3. |
+| À compléter | Reformulation | À compléter | À compléter | À compléter | À compléter |
+| À compléter | Figure demandée | À compléter | À compléter | À compléter | À compléter |
+| À compléter | Recherche par image | À compléter | À compléter | À compléter | À compléter |
+| À compléter | Analyse d'une image | À compléter | À compléter | À compléter | À compléter |
+| À compléter | Information absente | À compléter | À compléter | À compléter | À compléter |
+| À compléter | Figure non décrite à l'indexation | À compléter | À compléter | À compléter | À compléter |
+
+<details>
+<summary>Captures de l'essai 1 — question textuelle</summary>
+
+![Question et réponse avec les premières sources](docs/captures/Screenshot%202026-12-06%20160632.png)
+
+![Sources retrouvées et figure de la page 4](docs/captures/Screenshot%202026-12-06%20161023.png)
+
+![Détail de la figure de la page 4](docs/captures/Screenshot%202026-12-06%20161040.png)
+
+![Figure de la page 3 dans les sources](docs/captures/Screenshot%202026-12-06%20161050.png)
+
+![Description et sources de la page 3](docs/captures/Screenshot%202026-12-06%20161124.png)
+
+![Détail de l'architecture Transformer](docs/captures/Screenshot%202026-12-06%20161133.png)
+
+![Bas de la figure de la page 3](docs/captures/Screenshot%202026-12-06%20161141.png)
+
+</details>

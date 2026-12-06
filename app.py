@@ -6,6 +6,7 @@ import os
 from pathlib import Path
 from typing import Any
 
+import httpx
 import streamlit as st
 from dotenv import load_dotenv
 
@@ -68,13 +69,13 @@ def get_settings() -> dict[str, Any]:
             "sentence-transformers/clip-ViT-B-32-multilingual-v1",
         ),
         "retrieval_top_k": int(os.getenv("RETRIEVAL_TOP_K", "5")),
-        "model_timeout": float(os.getenv("MODEL_TIMEOUT_SECONDS", "45")),
+        "model_timeout": float(os.getenv("MODEL_TIMEOUT_SECONDS", "300")),
         "max_pdf_pages": int(os.getenv("MAX_PDF_PAGES", "50")),
         "max_images_per_pdf": int(os.getenv("MAX_IMAGES_PER_PDF", "50")),
         "max_pdf_bytes": int(os.getenv("MAX_PDF_SIZE_MB", "25")) * 1024 * 1024,
         "max_photo_pixels": int(os.getenv("MAX_PHOTO_PIXELS", "20000000")),
         "image_dir": str(IMAGE_DIR),
-        "max_vision_images": int(os.getenv("MAX_VISION_IMAGES", "3")),
+        "max_vision_images": int(os.getenv("MAX_VISION_IMAGES", "1")),
         "max_source_image_bytes": (
             int(os.getenv("MAX_SOURCE_IMAGE_SIZE_MB", "5")) * 1024 * 1024
         ),
@@ -100,13 +101,24 @@ def load_clip_model(model_name: str) -> Any:
 def render_sources(sources: list[dict[str, Any]]) -> None:
     if not sources:
         return
-    with st.expander(f"Sources vérifiables ({len(sources)})"):
+    has_figure_image = any(
+        source.get("content_type") == "image"
+        and source.get("image_path")
+        and not Path(source["image_path"]).name.casefold().endswith("_page.png")
+        for source in sources
+    )
+    with st.expander(
+        f"Sources vérifiables ({len(sources)})",
+        expanded=has_figure_image,
+    ):
         for source in sources:
             st.text(
                 f"[{source['citation_id']}] {source['file_name']} — "
                 f"page {source['page']} — {source['content_type']}"
             )
             image_path = source.get("image_path")
+            if image_path and Path(image_path).name.casefold().endswith("_page.png"):
+                image_path = None
             if image_path:
                 try:
                     resolved_image = Path(image_path).resolve(strict=True)
@@ -384,6 +396,14 @@ if submission:
                     }
                 )
                 del st.session_state["messages"][:-40]
+            except httpx.TimeoutException:
+                st.error(
+                    "Ollama n'a pas répondu avant le délai de "
+                    f"{settings['model_timeout']:g} s. Réessayez sans photo "
+                    "ou demande d'analyse visuelle détaillée, choisissez un "
+                    "modèle plus léger, ou augmentez MODEL_TIMEOUT_SECONDS "
+                    "dans .env. Aucune réindexation n'est nécessaire."
+                )
             except Exception as exc:
                 st.error(
                     "La recherche ou la génération a échoué. Vérifiez PostgreSQL, "
