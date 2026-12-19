@@ -63,6 +63,41 @@ Les identifiants PostgreSQL par défaut du Compose sont réservés au développe
 
 Si votre fichier `.env` existait déjà, mettez `EMBED_MODEL` à `sentence-transformers/paraphrase-multilingual-MiniLM-L12-v2` et `PGVECTOR_TABLE` à `maintidoc_documents_multilingual`, puis réindexez les PDF. Le modèle précédent doit rester dans son ancienne table : ne mélangez pas des vecteurs produits par deux modèles.
 
+## Fine-tuning LoRA pour la classification de tâches
+
+Le script `finetune_classification.py` adapte `Qwen/Qwen2.5-1.5B-Instruct` à la classification de tâches de maintenance : à partir d'une description en texte libre, le modèle produit un JSON avec trois champs `category` (`plomberie`, `electricite`, `climatisation`, `mecanique`, `securite`, `informatique`), `priorite` (`basse`, `moyenne`, `haute`, `critique`) et `bloquant` (`true`/`false`).
+
+Jeux de données : `train.jsonl` pour l'entraînement et `validation.jsonl` pour l'évaluation. Chaque ligne contient `description`, `category`, `priorite` et `bloquant`. Le générateur `scripts/generate_task_dataset.py` permet de les reconstruire.
+
+```powershell
+.\\.venv\\Scripts\\python.exe scripts/generate_task_dataset.py
+.\\.venv\\Scripts\\python.exe finetune_classification.py
+```
+
+Le script enchaîne :
+
+1. Évaluation du modèle de base sur `validation.jsonl` (taux de JSON valide, exactitude par champ et exactitude complète).
+2. Entraînement SFT d'un adaptateur LoRA (`r=8`, `alpha=16`) sur `train.jsonl`, avec quantification 4 bits (QLoRA) pour limiter la mémoire. L'adaptateur est enregistré dans `models/lora_adapter/`.
+3. Rechargement de l'adaptateur avec le modèle de base, puis évaluation sur `validation.jsonl` avec les mêmes critères.
+4. Fusion de l'adaptateur avec le modèle de base et sauvegarde du modèle fusionné dans `models/qwen2.5-1.5b-instruct-lora-merged/`.
+5. Comparaison des résultats, enregistrée dans `outputs/finetuning_results.json`.
+
+Options utiles : `--max-train-samples 96 --epochs 2 --batch-size 4 --gradient-accumulation-steps 2 --eval-batch-size 8` pour réduire la durée sur un ordinateur portable sans GPU. Sans `--max-train-samples`, tous les exemples de `train.jsonl` sont utilisés.
+
+Résultats observés sur `validation.jsonl` (55 exemples, 64 exemples d'entraînement, 2 époques, CPU sans GPU) :
+
+| Métrique | Modèle de base | Modèle + LoRA | Écart |
+| --- | --- | --- | --- |
+| JSON valide | 0,291 | 1,000 | +0,709 |
+| Exactitude complète | 0,091 | 0,291 | +0,200 |
+| Exactitude category | 0,182 | 0,691 | +0,509 |
+| Exactitude priorite | 0,109 | 0,400 | +0,291 |
+| Exactitude bloquant | 0,218 | 0,800 | +0,582 |
+
+Ces chiffres proviennent d'un entraînement court sur CPU. Pour de meilleurs résultats, utiliser plus d'exemples, plus d'époques et un GPU.
+
+Pour utiliser le modèle fusionné dans Ollama, convertir le dossier `models/qwen2.5-1.5b-instruct-lora-merged/` en GGUF (par exemple avec `llama.cpp`), puis créer un Modelfile pointant vers ce fichier GGUF.
+
 ## Limites par rapport à la spécification cible
 
 Cette version améliore le prototype local; elle ne constitue pas le système de production décrit dans la spécification complète. Elle utilise Streamlit + PGVector, pas FastAPI + Qdrant + MinIO. Elle n'inclut pas encore l'authentification multi-utilisateur, le filtrage par groupes, un serveur MCP, la consultation de tickets, la création de tickets avec approbation humaine, un reranker fine-tuné, MLflow, ni le jeu de tests d'évaluation et de sécurité. Le graphe LangGraph est limité au flux de recherche et de réponse; il n'autorise aucune action externe.
