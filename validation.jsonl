@@ -1,0 +1,55 @@
+{"description": "La ronde de maintenance indique que un détecteur de fumée est obstrué en cas d'évacuation. La demande vient de l'équipe de production.", "category": "securite", "priorite": "critique", "bloquant": true}
+{"description": "Le technicien signale que le serveur de production est hors service et coupe toute l'activité.", "category": "informatique", "priorite": "critique", "bloquant": true}
+{"description": "Le responsable d'atelier note que une chasse d'eau fuit légèrement. Voir si cela nécessite une action immédiate.", "category": "plomberie", "priorite": "moyenne", "bloquant": false}
+{"description": "On constate que une chasse d'eau goutte en continu. La demande vient de l'équipe de production.", "category": "plomberie", "priorite": "moyenne", "bloquant": false}
+{"description": "D'après le contrôle du matin, la passerelle des capteurs ne répond plus et empêche la production. Merci de classer cette demande.", "category": "informatique", "priorite": "haute", "bloquant": true}
+{"description": "Le technicien signale que un interrupteur a un faux contact. La demande vient de l'équipe de production.", "category": "electricite", "priorite": "moyenne", "bloquant": false}
+{"description": "Le technicien signale que l'alarme incendie est désactivé et interdit l'exploitation. Une intervention est demandée.", "category": "securite", "priorite": "haute", "bloquant": true}
+{"description": "Suite à l'appel de la ligne, un arbre de transmission frotte violemment et bloque la ligne. La demande vient de l'équipe de production.", "category": "mecanique", "priorite": "critique", "bloquant": true}
+{"description": "Un opérateur rapporte que la mise à jour d'un logiciel bureautique est une amélioration de confort. À traiter selon la priorité habituelle.", "category": "informatique", "priorite": "basse", "bloquant": false}
+{"description": "La ronde de maintenance indique que une chaîne de transmission vibre anormalement. À traiter selon la priorité habituelle.", "category": "mecanique", "priorite": "moyenne", "bloquant": false}
+{"description": "La ronde de maintenance indique que une chasse d'eau se desserre progressivement. La demande vient de l'équipe de production.", "category": "plomberie", "priorite": "moyenne", "bloquant": false}
+{"description": "D'après le contrôle du matin, l'alignement d'un support est à prévoir.", "category": "mecanique", "priorite": "basse", "bloquant": false}
+{"description": "On constate que la signalisation d'un couloir est peu lisible. Voir si cela nécessite une action immédiate.", "category": "securite", "priorite": "basse", "bloquant": false}
+{"description": "On constate que le mitigeur du vestiaire a un débit réduit. Une intervention est demandée.", "category": "plomberie", "priorite": "basse", "bloquant": false}
+{"description": "Le technicien signale que une gaine de ventilation dérive et chauffe trop la salle. Merci de classer cette demande.", "category": "climatisation", "priorite": "moyenne", "bloquant": false}
+{"description": "La ronde de maintenance indique que le moteur de la pompe industrielle est cassé et bloque la ligne. Merci de classer cette demande.", "category": "mecanique", "priorite": "haute", "bloquant": true}
+{"description": "On constate que le réseau de l'usine est hors service et coupe toute l'activité. À traiter selon la priorité habituelle.", "category": "informatique", "priorite": "critique", "bloquant": true}
+{"description": "Un agent indique que la ventilation de l'atelier est en panne et bloque les équipements. Voir si cela nécessite une action immédiate.", "category": "climatisation", "priorite": "haute", "bloquant": true}
+{"description": "Le technicien signale que la graissage d'un axe peut attendre la prochaine maintenance. Voir si cela nécessite une action immédiate.", "category": "mecanique", "priorite": "basse", "bloquant": false}
+{"description": "Le responsable d'atelier note que un détecteur de fumée est inaccessible et crée un danger immédiat. À traiter selon la priorité habituelle.", "category": "securite", "priorite": "critique", "bloquant": true}
+{"description": "La ronde de maintenance indique que la connexion Wi-Fi d'un bureau se déconnecte parfois.", "category": "informatique", "priorite": "moyenne", "bloquant": false}
+{"description": "D'après le contrôle du matin, une prise de courant a un faux contact. La demande vient de l'équipe de production.", "category": "electricite", "priorite": "moyenne", "bloquant": false}
+{"description": "Un opérateur rapporte que la peinture d'un carter est cosmétique. Voir si cela nécessite une action immédiate.", "category": "mecanique", "priorite": "basse", "bloquant": false}
+{"description": "La ronde de maintenance indique que le groupe froid de production est en panne et bloque les équipements. La demande vient de l'équipe de production.", "category": "climatisation", "priorite": "haute", "bloquant": true}
+{"description": "Un opérateur rapporte que un luminaire grésille sans danger apparent. Une intervention est demandée.", "category": "electricite", "priorite": "moyenne", "bloquant": false}
+{"description": "Un opérateur rapporte que une gaine de ventilation vibre et gêne les postes.", "category": "climatisation", "priorite": "moyenne", "bloquant": false}
+{"description": "La ronde de maintenance indique que le réseau d'eau chaude sanitaire est complètement hors service et bloque les sanitaires. La demande vient de l'équipe de production.", "category": "plomberie", "priorite": "haute", "bloquant": true}
+{"description": "Un opérateur rapporte que la peinture d'un carter est à prévoir. La demande vient de l'équipe de production.", "category": "mecanique", "priorite": "basse", "bloquant": false}
+{"description": "Un opérateur rapporte que une rupture de canalisation inonde la zone de production. La demande vient de l'équipe de production.", "category": "plomberie", "priorite": "critique", "bloquant": true}
+{"description": "Un opérateur rapporte que un filtre à air vibre et gêne les postes. À traiter selon la priorité habituelle.", "category": "climatisation", "priorite": "moyenne", "bloquant": false}
+{"description": "D'après le contrôle du matin, l'écoulement du lavabo a un débit réduit. Voir si cela nécessite une action immédiate.", "category": "plomberie", "priorite": "basse", "bloquant": false}
+{"description": "Un opérateur rapporte que l'alarme incendie ne se ferme plus et bloque la zone.", "category": "securite", "priorite": "haute", "bloquant": true}
+{"description": "Un agent indique que le réglage d'une grille doit être fait ce trimestre. Une intervention est demandée.", "category": "climatisation", "priorite": "basse", "bloquant": false}
+{"description": "Le technicien signale que une étiquette de consigne est effacée.", "category": "securite", "priorite": "basse", "bloquant": false}
+{"description": "Le responsable d'atelier note que un robinet fuit légèrement. À traiter selon la priorité habituelle.", "category": "plomberie", "priorite": "moyenne", "bloquant": false}
+{"description": "Le technicien signale que la centrale de traitement d'air dégage de la fumée et une odeur de brûlé. Voir si cela nécessite une action immédiate.", "category": "climatisation", "priorite": "critique", "bloquant": true}
+{"description": "Le technicien signale que un roulement de convoyeur a cédé et arrête toute la production. La demande vient de l'équipe de production.", "category": "mecanique", "priorite": "critique", "bloquant": true}
+{"description": "La ronde de maintenance indique que un thermostat dérive et chauffe trop la salle. Voir si cela nécessite une action immédiate.", "category": "climatisation", "priorite": "moyenne", "bloquant": false}
+{"description": "On constate que le flexible de douche s'écoule lentement. La demande vient de l'équipe de production.", "category": "plomberie", "priorite": "basse", "bloquant": false}
+{"description": "Un agent indique que le nettoyage des filtres doit être fait ce trimestre. Merci de classer cette demande.", "category": "climatisation", "priorite": "basse", "bloquant": false}
+{"description": "La ronde de maintenance indique que l'écoulement du lavabo s'écoule lentement. Merci de classer cette demande.", "category": "plomberie", "priorite": "basse", "bloquant": false}
+{"description": "Le responsable d'atelier note que le marquage au sol est effacée. Merci de classer cette demande.", "category": "securite", "priorite": "basse", "bloquant": false}
+{"description": "Un agent indique que un poste de travail affiche des erreurs non bloquantes. À traiter selon la priorité habituelle.", "category": "informatique", "priorite": "moyenne", "bloquant": false}
+{"description": "Un agent indique que le tableau électrique de la ligne 2 est en défaut et arrête toute la ligne. Merci de classer cette demande.", "category": "electricite", "priorite": "haute", "bloquant": true}
+{"description": "Le responsable d'atelier note que la mise à jour d'un logiciel bureautique peut attendre.", "category": "informatique", "priorite": "basse", "bloquant": false}
+{"description": "Un agent indique que un câble dénudé produit des étincelles et une odeur de brûlé. Une intervention est demandée.", "category": "electricite", "priorite": "critique", "bloquant": true}
+{"description": "Un opérateur rapporte que une protection de machine est desserré. Merci de classer cette demande.", "category": "securite", "priorite": "moyenne", "bloquant": false}
+{"description": "D'après le contrôle du matin, la passerelle des capteurs est indisponible et bloque les équipes. Merci de classer cette demande.", "category": "informatique", "priorite": "haute", "bloquant": true}
+{"description": "Le technicien signale que une étiquette de consigne doit être rafraîchie.", "category": "securite", "priorite": "basse", "bloquant": false}
+{"description": "Suite à l'appel de la ligne, le circuit des pompes est hors tension et bloque la production. À traiter selon la priorité habituelle.", "category": "electricite", "priorite": "haute", "bloquant": true}
+{"description": "La ronde de maintenance indique que le circuit des pompes est en défaut et arrête toute la ligne. Merci de classer cette demande.", "category": "electricite", "priorite": "haute", "bloquant": true}
+{"description": "On constate que l'éclairage du couloir est faible. La demande vient de l'équipe de production.", "category": "electricite", "priorite": "basse", "bloquant": false}
+{"description": "Suite à l'appel de la ligne, un luminaire fonctionne par intermittence. Voir si cela nécessite une action immédiate.", "category": "electricite", "priorite": "moyenne", "bloquant": false}
+{"description": "D'après le contrôle du matin, l'archivage des anciens rapports est à organiser. Voir si cela nécessite une action immédiate.", "category": "informatique", "priorite": "basse", "bloquant": false}
+{"description": "La ronde de maintenance indique que un palier de broyeur frotte violemment et bloque la ligne. Voir si cela nécessite une action immédiate.", "category": "mecanique", "priorite": "critique", "bloquant": true}
