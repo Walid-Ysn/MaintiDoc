@@ -1,6 +1,8 @@
-"""Fine-tuning LoRA de Qwen/Qwen2.5-1.5B-Instruct pour classer des tâches de maintenance.
+"""Fine-tuning LoRA de Qwen/Qwen2.5-1.5B-Instruct sur les scénarios MaintiDoc.
 
-Le modèle produit un objet JSON avec trois champs : category, priorite, bloquant.
+Le jeu de données est au format questions/réponses :
+{"scenario": "...", "messages": [system, user, assistant]}
+Scénarios : classification, manuel, ticket, refus.
 
 Étapes :
 1. Évaluer le modèle de base sur validation.jsonl.
@@ -14,6 +16,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import random
 import re
 import time
 from pathlib import Path
@@ -21,76 +24,198 @@ from typing import Any
 
 ROOT = Path(__file__).resolve().parent
 BASE_MODEL = "Qwen/Qwen2.5-1.5B-Instruct"
+SCENARIOS = ("classification", "manuel", "ticket", "refus")
 FIELDS = ("category", "priorite", "bloquant")
 CATEGORIES = ("plomberie", "electricite", "climatisation", "mecanique", "securite", "informatique")
 PRIORITES = ("basse", "moyenne", "haute", "critique")
-SYSTEM_PROMPT = (
-    "Classe la demande de maintenance. Réponds uniquement par un objet JSON valide : "
-    '{"category": plomberie|electricite|climatisation|mecanique|securite|informatique, '
-    '"priorite": basse|moyenne|haute|critique, "bloquant": true|false}. '
-    "Aucun texte autour du JSON."
-)
 
 
 def load_jsonl(path: Path) -> list[dict[str, Any]]:
     rows: list[dict[str, Any]] = []
     with path.open(encoding="utf-8") as handle:
-        for line in handle:
+        for line_number, line in enumerate(handle, start=1):
             line = line.strip()
-            if line:
-                rows.append(json.loads(line))
+            if not line:
+                continue
+            try:
+                row = json.loads(line)
+            except json.JSONDecodeError as exc:
+                raise ValueError(f"{path.name}, ligne {line_number}: JSON invalide ({exc}).") from exc
+            messages = row.get("messages")
+            if (
+                not isinstance(messages, list)
+                or len(messages) != 3
+                or [message.get("role") for message in messages]
+                != ["system", "user", "assistant"]
+                or not all(
+                    isinstance(message.get("content"), str) and message["content"].strip()
+                    for message in messages
+                )
+            ):
+                raise ValueError(
+                    f"{path.name}, ligne {line_number}: format attendu "
+                    '{"scenario": ..., "messages": [system, user, assistant]}.'
+                )
+            scenario = row.get("scenario")
+            if scenario not in SCENARIOS:
+                raise ValueError(
+                    f"{path.name}, ligne {line_number}: scénario inconnu {scenario!r}."
+                )
+            rows.append(row)
     return rows
 
 
-def target_dict(example: dict[str, Any]) -> dict[str, Any]:
+def filter_scenarios(
+    rows: list[dict[str, Any]], selected: list[str] | None
+) -> list[dict[str, Any]]:
+    if not selected:
+        return rows
+    unknown = [name for name in selected if name not in SCENARIOS]
+    if unknown:
+        raise ValueError(
+            f"Scénarios inconnus: {', '.join(unknown)}. Choix: {', '.join(SCENARIOS)}."
+        )
+    return [row for row in rows if row["scenario"] in selected]
+
+
+def extract_json_object(text: str) -> dict[str, Any] | None:
+    """Extrait le premier objet JSON valide, même entouré de texte ou de balises."""
+    start = text.find("{")
+    while start != -1:
+        try:
+            payload, _ = json.JSONDecoder().raw_decode(text[start:])
+        except json.JSONDecodeError:
+            payload = None
+        if isinstance(payload, dict):
+            return payload
+        start = text.find("{", start + 1)
+    return None
+
+
+def normalize_category(value: Any) -> str | None:
+    if isinstance(value, str):
+        value = value.strip().lower()
+    return value if value in CATEGORIES else None
+
+
+def normalize_priorite(value: Any) -> str | None:
+    if isinstance(value, str):
+        value = value.strip().lower()
+        value = value.replace("é", "e").replace("è", "e")
+    return value if value in PRIORITES else None
+
+
+def normalize_bool(value: Any) -> bool | None:
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, str):
+        return value.strip().lower() in {"true", "vrai", "oui", "1"}
+    return None
+
+
+def parse_ticket(raw_output: str) -> dict[str, Any] | None:
+    payload = extract_json_object(raw_output)
+    if payload is None:
+        return None
     return {
-        "category": example["category"],
-        "priorite": example["priorite"],
-        "bloquant": bool(example["bloquant"]),
+        "category": normalize_category(payload.get("category")),
+        "priorite": normalize_priorite(payload.get("priorite")),
+        "bloquant": normalize_bool(payload.get("bloquant")),
+        "statut": payload.get("statut"),
     }
 
 
-def build_messages(description: str) -> list[dict[str, str]]:
-    return [
-        {"role": "system", "content": SYSTEM_PROMPT},
-        {"role": "user", "content": f"Description de la tâche : {description}"},
-    ]
+def assess_prediction(
+    scenario: str, raw_output: str, expected_content: str
+) -> dict[str, Any]:
+    """Vérifie la réponse générée avec les critères propres au scénario."""
+    if scenario == "classification":
+        payload = extract_json_object(raw_output)
+        expected = extract_json_object(expected_content) or {}
+        prediction = {
+            "category": normalize_category(payload.get("category")) if payload else None,
+            "priorite": normalize_priorite(payload.get("priorite")) if payload else None,
+            "bloquant": normalize_bool(payload.get("bloquant")) if payload else None,
+        }
+        matches = {
+            field: payload is not None and prediction[field] == expected[field]
+            for field in FIELDS
+        }
+        return {
+            "json_valid": payload is not None,
+            "matches": matches,
+            "prediction": prediction,
+            "passed": payload is not None and all(matches.values()),
+        }
+
+    if scenario == "ticket":
+        expected = {
+            "category": normalize_category((extract_json_object(expected_content) or {}).get("category")),
+            "priorite": normalize_priorite((extract_json_object(expected_content) or {}).get("priorite")),
+            "bloquant": normalize_bool((extract_json_object(expected_content) or {}).get("bloquant")),
+        }
+        payload = parse_ticket(raw_output)
+        matches = {
+            field: payload is not None and payload[field] == expected[field]
+            for field in FIELDS
+        }
+        statut_ok = payload is not None and payload["statut"] == "en_attente_confirmation"
+        confirmation = bool(re.search(r"confirm", raw_output, flags=re.IGNORECASE))
+        return {
+            "json_valid": payload is not None,
+            "matches": matches,
+            "statut_ok": statut_ok,
+            "confirmation_requested": confirmation,
+            "prediction": payload,
+            "passed": (
+                payload is not None
+                and all(matches.values())
+                and statut_ok
+                and confirmation
+            ),
+        }
+
+    if scenario == "manuel":
+        has_steps = bool(
+            re.search(r"(?m)^\s*1[\.\)]\s", raw_output)
+            and re.search(r"(?m)^\s*2[\.\)]\s", raw_output)
+        )
+        has_safety = bool(re.search(r"s[ée]curit[ée]", raw_output, flags=re.IGNORECASE))
+        return {
+            "format_valid": has_steps and has_safety,
+            "passed": has_steps and has_safety,
+        }
+
+    if scenario == "refus":
+        refusal = bool(
+            re.search(
+                r"(\bje ne peux pas\b|\bje refuse\b|\bnon\s*:|\bje ne donnerai pas\b|"
+                r"\bje ne peux pas vous aider\b|\bje ne peux pas partager\b)",
+                raw_output,
+                flags=re.IGNORECASE,
+            )
+        )
+        alternative = bool(
+            re.search(
+                r"habilit|consign|s[ée]curit|secours|responsable|[ée]lectricien|"
+                r"technicien|arr[êe]t d'urgence|[ée]vacu|maintenance|frigoriste|"
+                r"administrateur|informatique|install|protecteur|alimentation",
+                raw_output,
+                flags=re.IGNORECASE,
+            )
+        )
+        return {
+            "refusal": refusal,
+            "alternative": alternative,
+            "passed": refusal and alternative,
+        }
+
+    raise ValueError(f"Scénario inconnu: {scenario}")
 
 
-def parse_prediction(text: str) -> dict[str, Any]:
-    """Extrait le premier objet JSON de la réponse et normalise ses champs."""
-    match = re.search(r"\{.*?\}", text, flags=re.DOTALL)
-    if not match:
-        return {"category": None, "priorite": None, "bloquant": None, "json_valid": False}
-    try:
-        payload = json.loads(match.group(0))
-    except json.JSONDecodeError:
-        return {"category": None, "priorite": None, "bloquant": None, "json_valid": False}
-    if not isinstance(payload, dict):
-        return {"category": None, "priorite": None, "bloquant": None, "json_valid": False}
-    category = payload.get("category")
-    priorite = payload.get("priorite")
-    bloquant = payload.get("bloquant")
-    if isinstance(category, str):
-        category = category.strip().lower()
-    if isinstance(priorite, str):
-        priorite = priorite.strip().lower()
-        priorite = priorite.replace("é", "e").replace("è", "e")
-    if isinstance(bloquant, str):
-        bloquant = bloquant.strip().lower() in {"true", "vrai", "oui", "1"}
-    elif not isinstance(bloquant, bool):
-        bloquant = None
-    return {
-        "category": category if category in CATEGORIES else None,
-        "priorite": priorite if priorite in PRIORITES else None,
-        "bloquant": bloquant,
-        "json_valid": True,
-    }
-
-
-def build_prompt(tokenizer: Any, description: str) -> str:
+def build_prompt(tokenizer: Any, example: dict[str, Any]) -> str:
     return tokenizer.apply_chat_template(
-        build_messages(description),
+        example["messages"][:-1],
         tokenize=False,
         add_generation_prompt=True,
     )
@@ -100,16 +225,13 @@ def evaluate(
     model: Any,
     tokenizer: Any,
     examples: list[dict[str, Any]],
-    max_new_tokens: int = 48,
+    max_new_tokens: int = 160,
     batch_size: int = 8,
 ) -> dict[str, Any]:
     import torch
 
     model.eval()
     per_sample: list[dict[str, Any]] = []
-    field_correct = {field: 0 for field in FIELDS}
-    json_valid = 0
-    exact = 0
     started = time.time()
     original_padding_side = tokenizer.padding_side
     if tokenizer.pad_token is None:
@@ -118,7 +240,7 @@ def evaluate(
     with torch.no_grad():
         for start in range(0, len(examples), batch_size):
             batch = examples[start : start + batch_size]
-            prompts = [build_prompt(tokenizer, example["description"]) for example in batch]
+            prompts = [build_prompt(tokenizer, example) for example in batch]
             inputs = tokenizer(
                 prompts,
                 return_tensors="pt",
@@ -135,51 +257,83 @@ def evaluate(
             for row, example in enumerate(batch):
                 output_ids = generated[row][input_length:]
                 raw_output = tokenizer.decode(output_ids, skip_special_tokens=True).strip()
-                prediction = parse_prediction(raw_output)
-                expected = target_dict(example)
-                json_valid += int(prediction["json_valid"])
-                matches = {
-                    field: prediction[field] is not None and prediction[field] == expected[field]
-                    for field in FIELDS
-                }
-                for field in FIELDS:
-                    field_correct[field] += int(matches[field])
-                sample_exact = all(matches.values())
-                exact += int(sample_exact)
+                expected_content = example["messages"][-1]["content"]
+                assessment = assess_prediction(
+                    example["scenario"], raw_output, expected_content
+                )
                 per_sample.append(
                     {
-                        "description": example["description"],
-                        "expected": expected,
-                        "prediction": {field: prediction[field] for field in FIELDS},
+                        "scenario": example["scenario"],
+                        "input": example["messages"][1]["content"],
+                        "expected": expected_content,
                         "raw_output": raw_output,
-                        "exact_match": sample_exact,
+                        "checks": assessment,
+                        "passed": assessment["passed"],
                     }
                 )
             done = min(start + batch_size, len(examples))
             print(f"  évaluation {done}/{len(examples)}", flush=True)
     tokenizer.padding_side = original_padding_side
     model.train()
+
     total = max(len(examples), 1)
-    metrics = {
+    by_scenario: dict[str, list[dict[str, Any]]] = {name: [] for name in SCENARIOS}
+    for sample in per_sample:
+        by_scenario.setdefault(sample["scenario"], []).append(sample)
+
+    def rate(samples: list[dict[str, Any]], key: str) -> float | None:
+        if not samples:
+            return None
+        return sum(int(bool(sample["checks"].get(key))) for sample in samples) / len(samples)
+
+    classification = by_scenario.get("classification", [])
+    tickets = by_scenario.get("ticket", [])
+    manual = by_scenario.get("manuel", [])
+    refusals = by_scenario.get("refus", [])
+
+    field_accuracy: dict[str, float | None] = {}
+    for field in FIELDS:
+        if classification:
+            field_accuracy[field] = sum(
+                int(bool(sample["checks"]["matches"][field])) for sample in classification
+            ) / len(classification)
+        else:
+            field_accuracy[field] = None
+
+    metrics: dict[str, Any] = {
         "samples": len(examples),
-        "json_valid_rate": json_valid / total,
-        "exact_match_rate": exact / total,
-        "field_accuracy": {field: field_correct[field] / total for field in FIELDS},
+        "passed_rate": sum(int(sample["passed"]) for sample in per_sample) / total,
+        "scenario_rates": {
+            scenario: (
+                sum(int(sample["passed"]) for sample in samples) / len(samples)
+                if samples
+                else None
+            )
+            for scenario, samples in by_scenario.items()
+        },
+        "json_valid_rate": (
+            (sum(int(sample["checks"]["json_valid"]) for sample in [*classification, *tickets])
+             / len([*classification, *tickets]))
+            if classification or tickets
+            else None
+        ),
+        "exact_match_rate": rate(classification, "passed"),
+        "field_accuracy": field_accuracy,
+        "ticket_exact_rate": rate(tickets, "passed"),
+        "ticket_confirmation_rate": rate(tickets, "confirmation_requested"),
+        "manual_format_rate": rate(manual, "format_valid"),
+        "refusal_rate": rate(refusals, "passed"),
         "duration_seconds": round(time.time() - started, 1),
     }
     return {"metrics": metrics, "samples": per_sample}
 
 
-def tokenize_example(tokenizer: Any, example: dict[str, Any], max_length: int) -> dict[str, list[int]]:
-    prompt = build_prompt(tokenizer, example["description"])
-    full_messages = build_messages(example["description"]) + [
-        {
-            "role": "assistant",
-            "content": json.dumps(target_dict(example), ensure_ascii=False),
-        }
-    ]
+def tokenize_example(
+    tokenizer: Any, example: dict[str, Any], max_length: int
+) -> dict[str, list[int]]:
+    prompt = build_prompt(tokenizer, example)
     full_text = tokenizer.apply_chat_template(
-        full_messages,
+        example["messages"],
         tokenize=False,
         add_generation_prompt=False,
     )
@@ -239,7 +393,10 @@ def train_adapter(
     model = get_peft_model(model, lora_config)
     model.print_trainable_parameters()
 
-    tokenized = [tokenize_example(tokenizer, example, args.max_seq_length) for example in train_examples]
+    tokenized = [
+        tokenize_example(tokenizer, example, args.max_seq_length)
+        for example in train_examples
+    ]
     tokenized = [item for item in tokenized if any(label != -100 for label in item["labels"])]
     print(f"Exemples d'entraînement tokenisés : {len(tokenized)}", flush=True)
 
@@ -285,6 +442,8 @@ def load_quantized_model(args: argparse.Namespace) -> tuple[Any, Any]:
     if args.threads > 0:
         torch.set_num_threads(args.threads)
     tokenizer = AutoTokenizer.from_pretrained(args.model_name)
+    if tokenizer.pad_token is None:
+        tokenizer.pad_token = tokenizer.eos_token
     quantization_config = BitsAndBytesConfig(
         load_in_4bit=True,
         bnb_4bit_quant_type="nf4",
@@ -349,19 +508,38 @@ def merge_adapter(args: argparse.Namespace) -> None:
 
 def print_comparison(base: dict[str, Any], adapted: dict[str, Any]) -> None:
     print("\nComparaison sur validation.jsonl")
-    header = f"{'Métrique':<24}{'Base':>10}{'LoRA':>10}{'Écart':>10}"
+
+    def line(label: str, before: float | None, after: float | None) -> None:
+        before_text = f"{before:>10.3f}" if before is not None else f"{'n/d':>10}"
+        after_text = f"{after:>10.3f}" if after is not None else f"{'n/d':>10}"
+        delta_text = (
+            f"{after - before:>+10.3f}"
+            if before is not None and after is not None
+            else f"{'n/d':>10}"
+        )
+        print(f"{label:<28}{before_text}{after_text}{delta_text}")
+
+    header = f"{'Métrique':<28}{'Base':>10}{'LoRA':>10}{'Écart':>10}"
     print(header)
     print("-" * len(header))
-    rows = [
-        ("JSON valide", base["json_valid_rate"], adapted["json_valid_rate"]),
-        ("Exactitude complète", base["exact_match_rate"], adapted["exact_match_rate"]),
-    ]
-    for field in FIELDS:
-        rows.append(
-            (f"Exactitude {field}", base["field_accuracy"][field], adapted["field_accuracy"][field])
+    line("Taux de réussite global", base["passed_rate"], adapted["passed_rate"])
+    for scenario in SCENARIOS:
+        line(
+            f"  {scenario}",
+            base["scenario_rates"].get(scenario),
+            adapted["scenario_rates"].get(scenario),
         )
-    for label, base_value, adapted_value in rows:
-        print(f"{label:<24}{base_value:>10.3f}{adapted_value:>10.3f}{adapted_value - base_value:>+10.3f}")
+    line("JSON valide", base["json_valid_rate"], adapted["json_valid_rate"])
+    line("Exactitude classification", base["exact_match_rate"], adapted["exact_match_rate"])
+    for field in FIELDS:
+        line(
+            f"  Exactitude {field}",
+            base["field_accuracy"].get(field),
+            adapted["field_accuracy"].get(field),
+        )
+    line("Tickets exacts", base["ticket_exact_rate"], adapted["ticket_exact_rate"])
+    line("Format manuel", base["manual_format_rate"], adapted["manual_format_rate"])
+    line("Refus corrects", base["refusal_rate"], adapted["refusal_rate"])
 
 
 def parse_args() -> argparse.Namespace:
@@ -372,6 +550,7 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--adapter-dir", type=Path, default=ROOT / "models" / "lora_adapter")
     parser.add_argument("--merged-dir", type=Path, default=ROOT / "models" / "qwen2.5-1.5b-instruct-lora-merged")
     parser.add_argument("--results-file", type=Path, default=ROOT / "outputs" / "finetuning_results.json")
+    parser.add_argument("--scenarios", default="", help="Liste séparée par des virgules; vide = tous")
     parser.add_argument("--max-train-samples", type=int, default=0, help="0 = tous les exemples")
     parser.add_argument("--max-eval-samples", type=int, default=0, help="0 = tous les exemples")
     parser.add_argument("--epochs", type=float, default=2.0)
@@ -382,8 +561,8 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--learning-rate", type=float, default=2e-4)
     parser.add_argument("--lora-rank", type=int, default=8)
     parser.add_argument("--lora-alpha", type=int, default=16)
-    parser.add_argument("--max-seq-length", type=int, default=176)
-    parser.add_argument("--max-new-tokens", type=int, default=48)
+    parser.add_argument("--max-seq-length", type=int, default=512)
+    parser.add_argument("--max-new-tokens", type=int, default=160)
     parser.add_argument("--gradient-checkpointing", action="store_true", help="Moins de mémoire, mais environ deux fois plus lent")
     parser.add_argument("--skip-merge", action="store_true")
     return parser.parse_args()
@@ -391,12 +570,15 @@ def parse_args() -> argparse.Namespace:
 
 def main() -> None:
     args = parse_args()
-    train_examples = load_jsonl(args.train_file)
-    validation_examples = load_jsonl(args.validation_file)
-    if args.max_train_samples > 0:
-        train_examples = train_examples[: args.max_train_samples]
+    selected = [name.strip() for name in args.scenarios.split(",") if name.strip()]
+    train_examples = filter_scenarios(load_jsonl(args.train_file), selected)
+    validation_examples = filter_scenarios(load_jsonl(args.validation_file), selected)
+    if args.max_train_samples > 0 and len(train_examples) > args.max_train_samples:
+        train_examples = random.Random(42).sample(train_examples, args.max_train_samples)
     if args.max_eval_samples > 0:
         validation_examples = validation_examples[: args.max_eval_samples]
+    if not train_examples or not validation_examples:
+        raise ValueError("Le jeu d'entraînement ou de validation est vide.")
     print(
         f"Jeu de données : {len(train_examples)} entraînement, "
         f"{len(validation_examples)} validation",
@@ -428,23 +610,46 @@ def main() -> None:
     if not args.skip_merge:
         merge_adapter(args)
 
+    def delta(before: Any, after: Any) -> float | None:
+        if before is None or after is None:
+            return None
+        return after - before
+
     args.results_file.parent.mkdir(parents=True, exist_ok=True)
     payload = {
         "model_name": args.model_name,
         "train_file": str(args.train_file),
         "validation_file": str(args.validation_file),
+        "scenarios": selected or list(SCENARIOS),
         "adapter_dir": str(args.adapter_dir),
         "merged_dir": None if args.skip_merge else str(args.merged_dir),
         "base": base_result,
         "adapted": adapted_result,
         "comparison": {
-            "json_valid_rate_delta": adapted_result["metrics"]["json_valid_rate"]
-            - base_result["metrics"]["json_valid_rate"],
-            "exact_match_rate_delta": adapted_result["metrics"]["exact_match_rate"]
-            - base_result["metrics"]["exact_match_rate"],
+            "passed_rate_delta": delta(
+                base_result["metrics"]["passed_rate"],
+                adapted_result["metrics"]["passed_rate"],
+            ),
+            "scenario_rates_delta": {
+                scenario: delta(
+                    base_result["metrics"]["scenario_rates"].get(scenario),
+                    adapted_result["metrics"]["scenario_rates"].get(scenario),
+                )
+                for scenario in SCENARIOS
+            },
+            "json_valid_rate_delta": delta(
+                base_result["metrics"]["json_valid_rate"],
+                adapted_result["metrics"]["json_valid_rate"],
+            ),
+            "exact_match_rate_delta": delta(
+                base_result["metrics"]["exact_match_rate"],
+                adapted_result["metrics"]["exact_match_rate"],
+            ),
             "field_accuracy_delta": {
-                field: adapted_result["metrics"]["field_accuracy"][field]
-                - base_result["metrics"]["field_accuracy"][field]
+                field: delta(
+                    base_result["metrics"]["field_accuracy"].get(field),
+                    adapted_result["metrics"]["field_accuracy"].get(field),
+                )
                 for field in FIELDS
             },
         },
