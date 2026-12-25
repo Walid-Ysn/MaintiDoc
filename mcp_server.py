@@ -23,7 +23,12 @@ from typing import Any, Literal
 from dotenv import load_dotenv
 from pydantic import BaseModel, ConfigDict
 
-from maintidoc_rag import _make_vector_store, _source_from_hit
+from maintidoc_rag import (
+    DEFAULT_RERANKER_MODEL,
+    _make_vector_store,
+    _rerank_sources,
+    _source_from_hit,
+)
 
 load_dotenv()
 
@@ -50,6 +55,7 @@ def get_settings() -> dict[str, Any]:
             "sentence-transformers/paraphrase-multilingual-MiniLM-L12-v2",
         ),
         "retrieval_top_k": int(os.getenv("RETRIEVAL_TOP_K", "5")),
+        "reranker_model": os.getenv("RERANKER_MODEL", DEFAULT_RERANKER_MODEL),
         "ollama_url": os.getenv("OLLAMA_BASE_URL", "http://localhost:11434"),
         "llm_model": os.getenv("OLLAMA_LLM_MODEL", "qwen2.5:3b"),
         "classifier_model": os.getenv(
@@ -206,7 +212,9 @@ def search_documents(question: str, top_k: int | None = None) -> dict[str, Any]:
             vector_store,
             embed_model=_embedding_model(settings["embed_model"]),
         )
-        hits = index.as_retriever(similarity_top_k=requested_k).retrieve(question)
+        reranker_enabled = bool(str(settings.get("reranker_model") or "").strip())
+        candidate_k = max(requested_k * 4, requested_k) if reranker_enabled else requested_k
+        hits = index.as_retriever(similarity_top_k=candidate_k).retrieve(question)
         sources = []
         for hit in hits:
             source = _source_from_hit(hit)
@@ -220,6 +228,7 @@ def search_documents(question: str, top_k: int | None = None) -> dict[str, Any]:
                     "text": source["text"],
                 }
             )
+        sources = _rerank_sources(question, sources, requested_k, settings)
         return {"question": question, "sources": sources}
     except Exception as exc:
         return {

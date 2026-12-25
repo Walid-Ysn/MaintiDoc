@@ -10,6 +10,7 @@ import streamlit as st
 from dotenv import load_dotenv
 
 from maintidoc_rag import (
+    DEFAULT_RERANKER_MODEL,
     answer_question,
     build_index,
     build_visual_index,
@@ -69,6 +70,7 @@ def get_settings() -> dict[str, Any]:
             "sentence-transformers/clip-ViT-B-32-multilingual-v1",
         ),
         "retrieval_top_k": int(os.getenv("RETRIEVAL_TOP_K", "5")),
+        "reranker_model": os.getenv("RERANKER_MODEL", DEFAULT_RERANKER_MODEL),
         "model_timeout": float(os.getenv("MODEL_TIMEOUT_SECONDS", "650")),
         "vision_timeout": float(os.getenv("VISION_TIMEOUT_SECONDS", "30")),
         "max_pdf_pages": int(os.getenv("MAX_PDF_PAGES", "50")),
@@ -157,6 +159,7 @@ with st.sidebar:
         f"Délai vision : {settings['vision_timeout']:g} s\n"
         f"Embeddings texte : {settings['embed_model']}\n"
         f"CLIP : {settings['clip_text_model']}\n"
+        f"Reranker : {settings['reranker_model'] or 'désactivé'}\n"
         f"PGVector : {settings['db_host']}:{settings['db_port']}"
     )
     if st.button("Tester PostgreSQL", icon=":material/database:"):

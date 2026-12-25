@@ -23,6 +23,7 @@ from maintidoc_rag import (
     _ensure_requested_figure_citation,
     _is_full_page_image_source,
     _merge_ranked_sources,
+    _rerank_sources,
     _find_matching_image_source,
     _prioritize_image_page_sources,
     _retrieve_image_page_text,
@@ -216,6 +217,55 @@ class GroundedAnswerTests(unittest.TestCase):
             )
 
         self.assertEqual(match, matching_source)
+
+    def test_reranker_reorders_sources_and_keeps_top_k(self) -> None:
+        sources = [
+            {"citation_id": "a", "text": "passage sans rapport"},
+            {"citation_id": "b", "text": "procédure de consignation"},
+            {"citation_id": "c", "text": "autre passage"},
+        ]
+
+        class FakeScorer:
+            def predict(self, pairs: list[tuple[str, str]]) -> list[float]:
+                return [0.1, 0.9, 0.4][: len(pairs)]
+
+        with patch("maintidoc_rag._cross_encoder", return_value=FakeScorer()):
+            ranked = _rerank_sources(
+                "Comment consigner une machine ?",
+                sources,
+                top_k=2,
+                settings={"reranker_model": "modele-test"},
+            )
+
+        self.assertEqual([source["citation_id"] for source in ranked], ["b", "c"])
+        self.assertAlmostEqual(ranked[0]["score"], 0.9)
+        self.assertAlmostEqual(ranked[0]["rerank_score"], 0.9)
+
+    def test_reranker_is_skipped_when_model_is_not_configured(self) -> None:
+        sources = [
+            {"citation_id": "a", "text": "premier"},
+            {"citation_id": "b", "text": "deuxième"},
+        ]
+
+        retained = _rerank_sources("question", sources, top_k=1, settings={})
+
+        self.assertEqual([source["citation_id"] for source in retained], ["a"])
+
+    def test_reranker_falls_back_when_model_is_unavailable(self) -> None:
+        sources = [
+            {"citation_id": "a", "text": "premier"},
+            {"citation_id": "b", "text": "deuxième"},
+        ]
+
+        with patch("maintidoc_rag._cross_encoder", side_effect=OSError("modèle absent")):
+            retained = _rerank_sources(
+                "question",
+                sources,
+                top_k=2,
+                settings={"reranker_model": "modele-absent"},
+            )
+
+        self.assertEqual([source["citation_id"] for source in retained], ["a", "b"])
 
     def test_source_fusion_excludes_full_page_snapshots(self) -> None:
         page_source = {

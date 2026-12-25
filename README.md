@@ -51,6 +51,7 @@ Les paramètres sont définis dans `.env` (ne pas y placer de secrets destinés 
 - `OLLAMA_LLM_MODEL` : modèle de réponse textuelle.
 - `OLLAMA_VISION_MODEL` : modèle vision-langage utilisé pour décrire les figures et analyser les photos.
 - `MODEL_TIMEOUT_SECONDS` : délai maximal des appels Ollama (650 secondes par défaut).
+- `RERANKER_MODEL` : modèle cross-encoder de reclassement des passages (`cross-encoder/mmarco-mMiniLMv2-L12-H384-v1` par défaut). La valeur peut aussi être un dossier local (chemin relatif à la racine du projet, par exemple `models/reranker-mmarco`). Laisser la valeur vide désactive le reranker. Le reranker reclasse les candidats (quatre fois `RETRIEVAL_TOP_K`) dans l'application Streamlit et dans l'outil MCP `rechercher_documents` ; un score plus élevé indique un passage plus pertinent.
 - `VISION_TIMEOUT_SECONDS` : délai maximal de l'analyse visuelle en conversation (30 secondes par défaut). En cas de dépassement, l'application tente une réponse de repli fondée uniquement sur les sources documentaires récupérées.
 - `EMBED_MODEL` et `EMBED_DIM` : modèle et dimension des embeddings textuels; ils doivent correspondre à la table PGVector textuelle.
 - `CLIP_IMAGE_MODEL`, `CLIP_TEXT_MODEL`, `CLIP_EMBED_DIM` et `PGVECTOR_CLIP_TABLE` : encodeur image, encodeur texte multilingue aligné, dimension et table PGVector dédiés à la recherche visuelle.
@@ -126,7 +127,7 @@ Le serveur MCP a besoin de PostgreSQL (index documentaire) pour `rechercher_docu
 
 ## Limites par rapport à la spécification cible
 
-Cette version améliore le prototype local; elle ne constitue pas le système de production décrit dans la spécification complète. Elle utilise Streamlit + PGVector, pas FastAPI + Qdrant + MinIO. Elle n'inclut pas encore l'authentification multi-utilisateur, le filtrage par groupes, la consultation de tickets dans Streamlit, un client Telegram/Discord, un reranker fine-tuné, MLflow, ni le jeu complet de tests d'évaluation et de sécurité. Le graphe LangGraph est limité au flux de recherche et de réponse; il n'autorise aucune action externe.
+Cette version améliore le prototype local; elle ne constitue pas le système de production décrit dans la spécification complète. Elle utilise Streamlit + PGVector, pas FastAPI + Qdrant + MinIO. Elle n'inclut pas encore l'authentification multi-utilisateur, le filtrage par groupes, la consultation de tickets dans Streamlit, un client Telegram/Discord, un reranker fine-tuné (un reranker pré-entraîné est appliqué), MLflow, ni le jeu complet de tests d'évaluation et de sécurité. Le graphe LangGraph est limité au flux de recherche et de réponse; il n'autorise aucune action externe.
 
 Les descriptions visuelles sont produites par un modèle et doivent être vérifiées sur le PDF original. L'OCR est désactivé par défaut. Les documents ne doivent pas contenir de données personnelles ou confidentielles dans cette démonstration locale.
 

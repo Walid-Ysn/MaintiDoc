@@ -16,6 +16,7 @@ from pydantic import BaseModel, Field
 
 ImageDescriber = Callable[[bytes], str]
 PROMPT_DIR = Path(__file__).parent / "prompts"
+DEFAULT_RERANKER_MODEL = "cross-encoder/mmarco-mMiniLMv2-L12-H384-v1"
 _VISUAL_INSPECTION_ACTIONS = re.compile(
     r"\b(?:d[eé]cris?|d[eé]crire|analyses?|analyser|examines?|examiner|"
     r"observes?|observer|identifies?|identifier|rep[eè]res?|rep[eè]rer|"
@@ -611,6 +612,50 @@ def _merge_ranked_sources(
     ]
 
 
+@lru_cache(maxsize=1)
+def _cross_encoder(model_name: str) -> Any:
+    from sentence_transformers import CrossEncoder
+
+    local_path = PROMPT_DIR.parent / model_name
+    if local_path.is_dir():
+        model_name = str(local_path)
+    return CrossEncoder(model_name, device="cpu")
+
+
+def _rerank_sources(
+    query: str,
+    sources: list[dict[str, Any]],
+    top_k: int,
+    settings: dict[str, Any],
+) -> list[dict[str, Any]]:
+    """Classe les sources avec un cross-encoder, puis garde les top_k meilleures."""
+    if not sources:
+        return []
+    model_name = str(settings.get("reranker_model") or "").strip()
+    if not model_name or len(sources) <= 1:
+        return sources[:top_k]
+    try:
+        scorer = _cross_encoder(model_name)
+        scores = scorer.predict(
+            [(query, str(source.get("text") or "")) for source in sources]
+        )
+    except Exception as exc:
+        print(
+            f"Avertissement : reranker indisponible ({exc}); ordre initial conservé.",
+            flush=True,
+        )
+        return sources[:top_k]
+    ranked = sorted(
+        zip(sources, scores),
+        key=lambda item: float(item[1]),
+        reverse=True,
+    )[:top_k]
+    return [
+        {**source, "score": float(score), "rerank_score": float(score)}
+        for source, score in ranked
+    ]
+
+
 def _is_full_page_image_source(source: dict[str, Any]) -> bool:
     image_path = source.get("image_path")
     return bool(
@@ -1061,13 +1106,16 @@ def answer_question(
 
     def retrieve_sources(state: RagState) -> dict[str, Any]:
         query = state["question"]
+        top_k = int(settings["retrieval_top_k"])
+        reranker_enabled = bool(str(settings.get("reranker_model") or "").strip())
+        candidate_k = max(top_k * 4, top_k) if reranker_enabled else top_k
         vector_store = _make_vector_store(settings)
         index = VectorStoreIndex.from_vector_store(
             vector_store,
             embed_model=embed_model,
         )
         hits = index.as_retriever(
-            similarity_top_k=int(settings["retrieval_top_k"])
+            similarity_top_k=candidate_k
         ).retrieve(query)
         text_sources = [_source_from_hit(hit) for hit in hits]
         clip_sources = _clip_search(
@@ -1086,11 +1134,11 @@ def answer_question(
             index,
             image_sources,
             query,
-            int(settings["retrieval_top_k"]),
+            candidate_k,
         )
         sources = _merge_ranked_sources(
             [text_sources, clip_sources, image_page_sources],
-            int(settings["retrieval_top_k"]),
+            candidate_k,
         )
         preferred_image = next(
             (
@@ -1115,7 +1163,7 @@ def answer_question(
                     index,
                     [matching_image],
                     query,
-                    int(settings["retrieval_top_k"]),
+                    candidate_k,
                     include_previous_page=True,
                 )
                 pdf_page_sources = _extract_pdf_page_sources(
@@ -1147,16 +1195,19 @@ def answer_question(
                 sources = _merge_ranked_sources(
                     [sources, matching_page_text],
                     max(
-                        int(settings["retrieval_top_k"]),
+                        candidate_k,
                         len(sources) + len(matching_page_text),
                     ),
                 )
+            sources = _rerank_sources(query, sources, top_k, settings)
             sources = _prioritize_image_page_sources(
                 sources,
                 matching_image or preferred_image,
                 restrict_to_image_page=matching_image is not None,
                 include_previous_page=matching_image is not None,
             )
+        else:
+            sources = _rerank_sources(query, sources, top_k, settings)
         return {
             "sources": sources
         }
