@@ -67,7 +67,7 @@ Si votre fichier `.env` existait déjà, mettez `EMBED_MODEL` à `sentence-trans
 
 Le script `finetune_classification.py` adapte `Qwen/Qwen2.5-1.5B-Instruct` à la classification de tâches de maintenance : à partir d'une description en texte libre, le modèle produit un JSON avec trois champs `category` (`plomberie`, `electricite`, `climatisation`, `mecanique`, `securite`, `informatique`), `priorite` (`basse`, `moyenne`, `haute`, `critique`) et `bloquant` (`true`/`false`).
 
-Jeux de données : `train.jsonl` pour l'entraînement et `validation.jsonl` pour l'évaluation. Chaque ligne contient `description`, `category`, `priorite` et `bloquant`. Le générateur `scripts/generate_task_dataset.py` permet de les reconstruire.
+Jeux de données : `train.jsonl` pour l'entraînement et `validation.jsonl` pour l'évaluation. Chaque ligne est au format questions/réponses `{"scenario": "...", "messages": [system, user, assistant]}`. Quatre scénarios de base : `classification` (JSON `category`, `priorite`, `bloquant`), `manuel` (procédure étape par étape avec consigne de sécurité), `ticket` (proposition de ticket à confirmer) et `refus` (refus d'une action dangereuse). Le générateur `scripts/generate_task_dataset.py` permet de les reconstruire.
 
 ```powershell
 .\\.venv\\Scripts\\python.exe scripts/generate_task_dataset.py
@@ -76,15 +76,15 @@ Jeux de données : `train.jsonl` pour l'entraînement et `validation.jsonl` pour
 
 Le script enchaîne :
 
-1. Évaluation du modèle de base sur `validation.jsonl` (taux de JSON valide, exactitude par champ et exactitude complète).
+1. Évaluation du modèle de base sur `validation.jsonl` : taux de réussite par scénario, JSON valide, exactitude de classification par champ, tickets exacts, format des procédures et refus corrects.
 2. Entraînement SFT d'un adaptateur LoRA (`r=8`, `alpha=16`) sur `train.jsonl`, avec quantification 4 bits (QLoRA) pour limiter la mémoire. L'adaptateur est enregistré dans `models/lora_adapter/`.
 3. Rechargement de l'adaptateur avec le modèle de base, puis évaluation sur `validation.jsonl` avec les mêmes critères.
 4. Fusion de l'adaptateur avec le modèle de base et sauvegarde du modèle fusionné dans `models/qwen2.5-1.5b-instruct-lora-merged/`.
 5. Comparaison des résultats, enregistrée dans `outputs/finetuning_results.json`.
 
-Options utiles : `--max-train-samples 96 --epochs 2 --batch-size 4 --gradient-accumulation-steps 2 --eval-batch-size 8` pour réduire la durée sur un ordinateur portable sans GPU. Sans `--max-train-samples`, tous les exemples de `train.jsonl` sont utilisés.
+Options utiles : `--scenarios classification,manuel --max-train-samples 96 --epochs 2 --batch-size 4 --gradient-accumulation-steps 2 --eval-batch-size 8` pour réduire la durée sur un ordinateur portable sans GPU. Sans `--scenarios`, tous les scénarios sont utilisés. Sans `--max-train-samples`, tous les exemples de `train.jsonl` sont utilisés.
 
-Résultats observés sur `validation.jsonl` (55 exemples, 64 exemples d'entraînement, 2 époques, CPU sans GPU) :
+Résultats observés lors du premier entraînement (ancien jeu classification seule, 55 exemples de validation, 64 exemples d'entraînement, 2 époques, CPU sans GPU) :
 
 | Métrique | Modèle de base | Modèle + LoRA | Écart |
 | --- | --- | --- | --- |
@@ -98,9 +98,32 @@ Ces chiffres proviennent d'un entraînement court sur CPU. Pour de meilleurs ré
 
 Pour utiliser le modèle fusionné dans Ollama, convertir le dossier `models/qwen2.5-1.5b-instruct-lora-merged/` en GGUF (par exemple avec `llama.cpp`), puis créer un Modelfile pointant vers ce fichier GGUF.
 
+## Serveur MCP et agent
+
+Le serveur `mcp_server.py` expose les outils MaintiDoc via FastMCP en transport streamable HTTP (`http://127.0.0.1:23000/mcp`) :
+
+- `rechercher_documents` : recherche des passages dans les manuels indexés (lecture seule).
+- `classer_demande` : classe une demande (catégorie, priorité, bloquant) avec le modèle Ollama configuré par `OLLAMA_CLASSIFIER_MODEL`.
+- `creer_ticket` : enregistre un ticket dans SQLite (`TICKETS_DB_PATH`, par défaut `data/maintidoc_tickets.db`).
+- `lister_tickets` : liste les tickets enregistrés.
+
+L'agent `agent_mcp.py` se connecte au serveur comme client MCP et l'orchestre avec LangGraph :
+
+- garde-fou déterministe avant le LLM : les demandes dangereuses (travail sous tension, désactivation d'une alarme, mot de passe, pilotage à distance, etc.) sont refusées directement ;
+- nœud ReAct avec les outils MCP ;
+- approbation humaine (interruption LangGraph) avant l'exécution de `creer_ticket` : l'agent demande `o/n` avant toute création de ticket.
+
+```powershell
+.\\.venv\\Scripts\\python.exe mcp_server.py
+.\\.venv\\Scripts\\python.exe agent_mcp.py "Comment vérifier un extincteur ?"
+.\\.venv\\Scripts\\python.exe agent_mcp.py
+```
+
+Le serveur MCP a besoin de PostgreSQL (index documentaire) pour `rechercher_documents` et d'Ollama pour `classer_demande`. `creer_ticket` et `lister_tickets` fonctionnent sans base PostgreSQL.
+
 ## Limites par rapport à la spécification cible
 
-Cette version améliore le prototype local; elle ne constitue pas le système de production décrit dans la spécification complète. Elle utilise Streamlit + PGVector, pas FastAPI + Qdrant + MinIO. Elle n'inclut pas encore l'authentification multi-utilisateur, le filtrage par groupes, un serveur MCP, la consultation de tickets, la création de tickets avec approbation humaine, un reranker fine-tuné, MLflow, ni le jeu de tests d'évaluation et de sécurité. Le graphe LangGraph est limité au flux de recherche et de réponse; il n'autorise aucune action externe.
+Cette version améliore le prototype local; elle ne constitue pas le système de production décrit dans la spécification complète. Elle utilise Streamlit + PGVector, pas FastAPI + Qdrant + MinIO. Elle n'inclut pas encore l'authentification multi-utilisateur, le filtrage par groupes, la consultation de tickets dans Streamlit, un client Telegram/Discord, un reranker fine-tuné, MLflow, ni le jeu de tests d'évaluation et de sécurité. Le graphe LangGraph est limité au flux de recherche et de réponse; il n'autorise aucune action externe.
 
 Les descriptions visuelles sont produites par un modèle et doivent être vérifiées sur le PDF original. L'OCR est désactivé par défaut. Les documents ne doivent pas contenir de données personnelles ou confidentielles dans cette démonstration locale.
 
