@@ -5,6 +5,7 @@ Outils exposés :
 - classer_demande : classe une demande (catégorie, priorité, bloquant) avec Ollama.
 - creer_ticket : enregistre un ticket de maintenance dans SQLite.
 - lister_tickets : liste les tickets enregistrés.
+- consulter_ticket : consulte un ticket par son identifiant.
 
 Lancement : python mcp_server.py
 Point d'accès : http://127.0.0.1:23000/mcp
@@ -163,6 +164,19 @@ def list_ticket_records(db_path: Path | None = None) -> list[dict[str, Any]]:
     return [_ticket_from_row(row) for row in rows]
 
 
+def get_ticket_record(
+    ticket_id: int, db_path: Path | None = None
+) -> dict[str, Any] | None:
+    connection = _connect_tickets(db_path)
+    try:
+        row = connection.execute(
+            "SELECT * FROM tickets WHERE id = ?", (int(ticket_id),)
+        ).fetchone()
+    finally:
+        connection.close()
+    return _ticket_from_row(row) if row is not None else None
+
+
 def _ticket_from_row(row: sqlite3.Row) -> dict[str, Any]:
     return {
         "id": row["id"],
@@ -307,6 +321,21 @@ def _build_server():
         return json.dumps(
             {"tickets": list_ticket_records()}, ensure_ascii=False
         )
+
+    @server.tool()
+    def consulter_ticket(ticket_id: int) -> str:
+        """Consulte un ticket de maintenance par son identifiant (lecture seule).
+
+        Args:
+            ticket_id: Identifiant numérique du ticket.
+        """
+        ticket = get_ticket_record(ticket_id)
+        if ticket is None:
+            return json.dumps(
+                {"error": f"Ticket introuvable: {ticket_id}"},
+                ensure_ascii=False,
+            )
+        return json.dumps({"ticket": ticket}, ensure_ascii=False)
 
     return server
 

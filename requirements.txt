@@ -22,3 +22,6 @@ langchain-mcp-adapters>=0.2,<1
 peft>=0.13,<1
 accelerate>=1,<2
 bitsandbytes>=0.45,<1
+trl>=0.20,<2
+datasets>=3,<5
+matplotlib>=3.8,<4

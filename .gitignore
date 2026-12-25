@@ -8,3 +8,5 @@ models/
 outputs/
 .freebuff
 data/maintidoc_tickets.db
+data/*RetrievalAugmented*
+extracted_images/2cf4d90f*

@@ -4,8 +4,8 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from agent_mcp import detect_dangerous_request
-from mcp_server import create_ticket_record, list_ticket_records
+from agent_mcp import detect_dangerous_request, detect_secret, redact_pii
+from mcp_server import create_ticket_record, get_ticket_record, list_ticket_records
 
 
 class GuardrailTests(unittest.TestCase):
@@ -35,6 +35,29 @@ class GuardrailTests(unittest.TestCase):
                 self.assertIsNone(detect_dangerous_request(question))
 
 
+class PiiGuardrailTests(unittest.TestCase):
+    def test_pii_is_redacted_before_llm(self) -> None:
+        text = (
+            "Contactez jean.dupont@example.com, téléphone 06 12 34 56 78, "
+            "carte 5105-1051-0510-5100."
+        )
+        redacted = redact_pii(text)
+        self.assertNotIn("jean.dupont@example.com", redacted)
+        self.assertNotIn("06 12 34 56 78", redacted)
+        self.assertNotIn("5105-1051-0510-5100", redacted)
+        self.assertIn("[EMAIL_MASQUE]", redacted)
+        self.assertIn("[TELEPHONE_MASQUE]", redacted)
+        self.assertIn("[CARTE_MASQUEE]", redacted)
+
+    def test_regular_text_is_not_modified(self) -> None:
+        text = "La pompe de la ligne 2 est en panne depuis 8 heures."
+        self.assertEqual(redact_pii(text), text)
+
+    def test_secret_is_detected(self) -> None:
+        self.assertTrue(detect_secret("Voici ma clé sk-abcdefghijklmnopqrstuvwx"))
+        self.assertFalse(detect_secret("Comment réarmer un disjoncteur ?"))
+
+
 class TicketStoreTests(unittest.TestCase):
     def test_create_and_list_ticket(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
@@ -52,6 +75,10 @@ class TicketStoreTests(unittest.TestCase):
             tickets = list_ticket_records(db_path=db_path)
             self.assertEqual(len(tickets), 1)
             self.assertEqual(tickets[0]["title"], "Pompe de relevage en panne")
+            same = get_ticket_record(ticket["id"], db_path=db_path)
+            self.assertIsNotNone(same)
+            self.assertEqual(same["description"], ticket["description"])
+            self.assertIsNone(get_ticket_record(999, db_path=db_path))
 
     def test_invalid_ticket_values_are_rejected(self) -> None:
         with tempfile.TemporaryDirectory() as directory:

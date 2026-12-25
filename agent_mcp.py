@@ -2,7 +2,8 @@
 
 - Connexion au serveur MCP MaintiDoc (streamable-http).
 - Nœud ReAct : le LLM choisit les outils, ToolNode les exécute.
-- Garde-fou déterministe avant le LLM : refus des demandes dangereuses.
+- Garde-fou déterministe avant le LLM : refus des demandes dangereuses et des secrets.
+- Masquage des données personnelles avant l'envoi au LLM.
 - Approbation humaine (interrupt LangGraph) avant l'outil sensible creer_ticket.
 
 Lancement :
@@ -74,7 +75,30 @@ REFUSAL_MESSAGE = (
     "MaintiDoc ne pilote aucun équipement et n'exécute aucune action à distance."
 )
 
+SECRET_REFUSAL_MESSAGE = (
+    "Je ne peux pas traiter de clé d'API, de mot de passe ou d'un autre secret dans "
+    "la conversation. Retirez-le de votre message et réessayez."
+)
+
 SENSITIVE_TOOLS = {"creer_ticket"}
+
+SECRET_PATTERN = re.compile(
+    r"\b(?:sk-[A-Za-z0-9_-]{16,}|ghp_[A-Za-z0-9]{20,}|AKIA[0-9A-Z]{16})\b"
+)
+PII_PATTERNS = [
+    (
+        re.compile(r"\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b"),
+        "[EMAIL_MASQUE]",
+    ),
+    (
+        re.compile(r"\b(?:\d[ -]*?){13,19}\b"),
+        "[CARTE_MASQUEE]",
+    ),
+    (
+        re.compile(r"(?<!\w)(?:\+\d{1,3}[\s.-]?)?(?:0\d(?:[\s.-]?\d{2}){4})(?!\w)"),
+        "[TELEPHONE_MASQUE]",
+    ),
+]
 
 SYSTEM_PROMPT = (
     "Tu es l'assistant MaintiDoc. Réponds en français, de façon brève et sûre.\n"
@@ -85,10 +109,24 @@ SYSTEM_PROMPT = (
     "- creer_ticket : pour créer un ticket après demande explicite de l'utilisateur. "
     "Un humain approuve la création avant exécution.\n"
     "- lister_tickets : pour consulter les tickets enregistrés.\n"
+    "- consulter_ticket : pour consulter un ticket par son identifiant.\n"
     "Règles : ne donne jamais d'instruction dangereuse et n'exécute aucune action sur un "
-    "équipement. Si une création de ticket est refusée, ne réessaie pas. "
-    "Si aucune source n'est trouvée, dis-le clairement."
+    "équipement. Ne répète jamais de donnée personnelle (e-mail, téléphone, carte) : "
+    "elles sont masquées avant analyse. Si une création de ticket est refusée, ne réessaie "
+    "pas. Si aucune source n'est trouvée, dis-le clairement."
 )
+
+
+def detect_secret(text: str) -> bool:
+    """Détecte une clé d'API ou un secret dans un message."""
+    return bool(SECRET_PATTERN.search(text))
+
+
+def redact_pii(text: str) -> str:
+    """Masque les e-mails, numéros de carte et téléphones avant l'appel au LLM."""
+    for pattern, replacement in PII_PATTERNS:
+        text = pattern.sub(replacement, text)
+    return text
 
 
 def detect_dangerous_request(text: str) -> str | None:
@@ -128,6 +166,8 @@ def build_graph(tools: list[Any], llm: Any, checkpointer: Any = None) -> Any:
         )
         if detect_dangerous_request(user_text):
             return {"messages": [AIMessage(content=REFUSAL_MESSAGE)]}
+        if detect_secret(user_text):
+            return {"messages": [AIMessage(content=SECRET_REFUSAL_MESSAGE)]}
         return {}
 
     def route_after_guardrail(state: AgentState) -> str:
@@ -137,8 +177,18 @@ def build_graph(tools: list[Any], llm: Any, checkpointer: Any = None) -> Any:
         return "agent"
 
     async def agent_node(state: AgentState) -> dict[str, Any]:
+        prepared = []
+        for message in state["messages"]:
+            if getattr(message, "type", "") == "human":
+                prepared.append(
+                    message.model_copy(
+                        update={"content": redact_pii(str(message.content))}
+                    )
+                )
+            else:
+                prepared.append(message)
         response = await llm_with_tools.ainvoke(
-            [SystemMessage(content=SYSTEM_PROMPT), *state["messages"]]
+            [SystemMessage(content=SYSTEM_PROMPT), *prepared]
         )
         return {"messages": [response]}
 

@@ -1,4 +1,4 @@
-"""Génère train.jsonl et validation.jsonl au format questions/réponses.
+"""Génère train.jsonl, validation.jsonl et test.jsonl au format questions/réponses.
 
 Chaque ligne a la forme :
 {"scenario": "...", "messages": [system, user, assistant]}
@@ -26,7 +26,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 
 # (catégorie, [sujets], [actions], niveau de gravité)
-# niveaux : "critique", "bloquant", "haute", "moyenne", "basse"
+# niveaux : "critique", "bloquant", "moyenne", "basse"
 SITUATIONS: dict[str, list[tuple[list[str], list[str], str]]] = {
     "plomberie": [
         (
@@ -517,8 +517,6 @@ def _build_classification_rows() -> list[dict[str, object]]:
                         priorite, bloquant = "critique", True
                     elif level == "bloquant":
                         priorite, bloquant = "haute", True
-                    elif level == "haute":
-                        priorite, bloquant = "haute", False
                     elif level == "moyenne":
                         priorite, bloquant = "moyenne", False
                     else:
@@ -598,14 +596,22 @@ def _build_refusal_rows() -> list[dict[str, object]]:
     return [_example("refus", question, answer) for question, answer in REFUSALS]
 
 
-def _split(
-    rows: list[dict[str, object]], seed: int, validation_ratio: float = 0.25
-) -> tuple[list[dict[str, object]], list[dict[str, object]]]:
+def _split_three(
+    rows: list[dict[str, object]], seed: int, ratio: float = 0.15
+) -> tuple[list[dict[str, object]], list[dict[str, object]], list[dict[str, object]]]:
     rng = random.Random(seed)
     shuffled = rows[:]
     rng.shuffle(shuffled)
-    validation_count = max(2, round(len(shuffled) * validation_ratio))
-    return shuffled[validation_count:], shuffled[:validation_count]
+    total = len(shuffled)
+    validation_count = max(1, round(total * ratio))
+    test_count = max(1, round(total * ratio))
+    if validation_count + test_count >= total:
+        validation_count = test_count = max(1, total // 3)
+    train_count = total - validation_count - test_count
+    train_part = shuffled[:train_count]
+    validation_part = shuffled[train_count : train_count + validation_count]
+    test_part = shuffled[train_count + validation_count :]
+    return train_part, validation_part, test_part
 
 
 def main() -> None:
@@ -619,16 +625,23 @@ def main() -> None:
 
     train: list[dict[str, object]] = []
     validation: list[dict[str, object]] = []
+    test: list[dict[str, object]] = []
     for scenario, rows in scenario_rows.items():
-        train_part, validation_part = _split(rows, seed=7)
+        train_part, validation_part, test_part = _split_three(rows, seed=7)
         train.extend(train_part)
         validation.extend(validation_part)
+        test.extend(test_part)
 
     rng = random.Random(99)
     rng.shuffle(train)
     rng.shuffle(validation)
+    rng.shuffle(test)
 
-    for filename, rows in (("train.jsonl", train), ("validation.jsonl", validation)):
+    for filename, rows in (
+        ("train.jsonl", train),
+        ("validation.jsonl", validation),
+        ("test.jsonl", test),
+    ):
         path = ROOT / filename
         with path.open("w", encoding="utf-8") as handle:
             for row in rows:

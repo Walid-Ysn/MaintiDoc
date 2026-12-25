@@ -67,7 +67,7 @@ Si votre fichier `.env` existait déjà, mettez `EMBED_MODEL` à `sentence-trans
 
 Le script `finetune_classification.py` adapte `Qwen/Qwen2.5-1.5B-Instruct` à la classification de tâches de maintenance : à partir d'une description en texte libre, le modèle produit un JSON avec trois champs `category` (`plomberie`, `electricite`, `climatisation`, `mecanique`, `securite`, `informatique`), `priorite` (`basse`, `moyenne`, `haute`, `critique`) et `bloquant` (`true`/`false`).
 
-Jeux de données : `train.jsonl` pour l'entraînement et `validation.jsonl` pour l'évaluation. Chaque ligne est au format questions/réponses `{"scenario": "...", "messages": [system, user, assistant]}`. Quatre scénarios de base : `classification` (JSON `category`, `priorite`, `bloquant`), `manuel` (procédure étape par étape avec consigne de sécurité), `ticket` (proposition de ticket à confirmer) et `refus` (refus d'une action dangereuse). Le générateur `scripts/generate_task_dataset.py` permet de les reconstruire.
+Jeux de données : `train.jsonl` pour l'entraînement, `validation.jsonl` pour le suivi et le choix du meilleur checkpoint, et `test.jsonl` pour l'évaluation finale (245 / 53 / 53 exemples). Chaque ligne est au format questions/réponses `{"scenario": "...", "messages": [system, user, assistant]}`. Quatre scénarios de base : `classification` (JSON `category`, `priorite`, `bloquant`), `manuel` (procédure étape par étape avec consigne de sécurité), `ticket` (proposition de ticket à confirmer) et `refus` (refus d'une action dangereuse). Le générateur `scripts/generate_task_dataset.py` permet de les reconstruire.
 
 ```powershell
 .\\.venv\\Scripts\\python.exe scripts/generate_task_dataset.py
@@ -77,12 +77,13 @@ Jeux de données : `train.jsonl` pour l'entraînement et `validation.jsonl` pour
 Le script enchaîne :
 
 1. Évaluation du modèle de base sur `validation.jsonl` : taux de réussite par scénario, JSON valide, exactitude de classification par champ, tickets exacts, format des procédures et refus corrects.
-2. Entraînement SFT d'un adaptateur LoRA (`r=8`, `alpha=16`) sur `train.jsonl`, avec quantification 4 bits (QLoRA) pour limiter la mémoire. L'adaptateur est enregistré dans `models/lora_adapter/`.
-3. Rechargement de l'adaptateur avec le modèle de base, puis évaluation sur `validation.jsonl` avec les mêmes critères.
-4. Fusion de l'adaptateur avec le modèle de base et sauvegarde du modèle fusionné dans `models/qwen2.5-1.5b-instruct-lora-merged/`.
-5. Comparaison des résultats, enregistrée dans `outputs/finetuning_results.json`.
+2. Entraînement SFT d'un adaptateur LoRA (`r=8`, `alpha=16`) avec TRL `SFTTrainer` et `SFTConfig` sur `train.jsonl`, avec quantification 4 bits NF4 (QLoRA). Une évaluation a lieu à chaque époque (`eval_strategy="epoch"`), les checkpoints sont enregistrés dans `models/lora_checkpoints/` et le meilleur checkpoint (plus faible validation loss) est rechargé automatiquement. L'adaptateur final est enregistré dans `models/lora_adapter/`.
+3. Suivi de l'apprentissage : l'historique (training loss, validation loss, learning rate, gradient norm) est écrit dans `outputs/training_history.json`, les courbes dans `outputs/courbes_apprentissage.png`, et une alerte de surapprentissage est ajoutée si la validation loss remonte après son minimum.
+4. Rechargement de l'adaptateur avec le modèle de base, puis évaluation sur `validation.jsonl` et sur `test.jsonl` avec les mêmes critères (`outputs/test_eval.json`).
+5. Fusion de l'adaptateur avec le modèle de base et sauvegarde du modèle fusionné dans `models/qwen2.5-1.5b-instruct-lora-merged/`.
+6. Comparaison des résultats, enregistrée dans `outputs/finetuning_results.json` (bloc `training` pour les courbes et le surapprentissage, bloc `test` pour l'évaluation finale).
 
-Options utiles : `--scenarios classification,manuel --max-train-samples 96 --epochs 2 --batch-size 4 --gradient-accumulation-steps 2 --eval-batch-size 8` pour réduire la durée sur un ordinateur portable sans GPU. Sans `--scenarios`, tous les scénarios sont utilisés. Sans `--max-train-samples`, tous les exemples de `train.jsonl` sont utilisés.
+Options utiles : `--scenarios classification,manuel --max-train-samples 96 --epochs 2 --batch-size 4 --gradient-accumulation-steps 2 --eval-batch-size 8` pour réduire la durée sur un ordinateur portable sans GPU. Sans `--scenarios`, tous les scénarios sont utilisés. Sans `--max-train-samples`, tous les exemples de `train.jsonl` sont utilisés. `--checkpoint-dir`, `--history-file`, `--curves-file` et `--test-file` permettent de changer les chemins de sortie.
 
 Résultats observés lors du premier entraînement (ancien jeu classification seule, 55 exemples de validation, 64 exemples d'entraînement, 2 époques, CPU sans GPU) :
 
@@ -106,10 +107,12 @@ Le serveur `mcp_server.py` expose les outils MaintiDoc via FastMCP en transport 
 - `classer_demande` : classe une demande (catégorie, priorité, bloquant) avec le modèle Ollama configuré par `OLLAMA_CLASSIFIER_MODEL`.
 - `creer_ticket` : enregistre un ticket dans SQLite (`TICKETS_DB_PATH`, par défaut `data/maintidoc_tickets.db`).
 - `lister_tickets` : liste les tickets enregistrés.
+- `consulter_ticket` : consulte un ticket par son identifiant (lecture seule).
 
 L'agent `agent_mcp.py` se connecte au serveur comme client MCP et l'orchestre avec LangGraph :
 
-- garde-fou déterministe avant le LLM : les demandes dangereuses (travail sous tension, désactivation d'une alarme, mot de passe, pilotage à distance, etc.) sont refusées directement ;
+- garde-fou déterministe avant le LLM : les demandes dangereuses (travail sous tension, désactivation d'une alarme, mot de passe, pilotage à distance, etc.) sont refusées directement, et les clés d'API ou secrets sont bloqués ;
+- masquage des données personnelles (e-mail, téléphone, carte bancaire) avant l'envoi au LLM ;
 - nœud ReAct avec les outils MCP ;
 - approbation humaine (interruption LangGraph) avant l'exécution de `creer_ticket` : l'agent demande `o/n` avant toute création de ticket.
 
@@ -119,11 +122,11 @@ L'agent `agent_mcp.py` se connecte au serveur comme client MCP et l'orchestre av
 .\\.venv\\Scripts\\python.exe agent_mcp.py
 ```
 
-Le serveur MCP a besoin de PostgreSQL (index documentaire) pour `rechercher_documents` et d'Ollama pour `classer_demande`. `creer_ticket` et `lister_tickets` fonctionnent sans base PostgreSQL.
+Le serveur MCP a besoin de PostgreSQL (index documentaire) pour `rechercher_documents` et d'Ollama pour `classer_demande`. `creer_ticket`, `lister_tickets` et `consulter_ticket` fonctionnent sans base PostgreSQL.
 
 ## Limites par rapport à la spécification cible
 
-Cette version améliore le prototype local; elle ne constitue pas le système de production décrit dans la spécification complète. Elle utilise Streamlit + PGVector, pas FastAPI + Qdrant + MinIO. Elle n'inclut pas encore l'authentification multi-utilisateur, le filtrage par groupes, la consultation de tickets dans Streamlit, un client Telegram/Discord, un reranker fine-tuné, MLflow, ni le jeu de tests d'évaluation et de sécurité. Le graphe LangGraph est limité au flux de recherche et de réponse; il n'autorise aucune action externe.
+Cette version améliore le prototype local; elle ne constitue pas le système de production décrit dans la spécification complète. Elle utilise Streamlit + PGVector, pas FastAPI + Qdrant + MinIO. Elle n'inclut pas encore l'authentification multi-utilisateur, le filtrage par groupes, la consultation de tickets dans Streamlit, un client Telegram/Discord, un reranker fine-tuné, MLflow, ni le jeu complet de tests d'évaluation et de sécurité. Le graphe LangGraph est limité au flux de recherche et de réponse; il n'autorise aucune action externe.
 
 Les descriptions visuelles sont produites par un modèle et doivent être vérifiées sur le PDF original. L'OCR est désactivé par défaut. Les documents ne doivent pas contenir de données personnelles ou confidentielles dans cette démonstration locale.
 

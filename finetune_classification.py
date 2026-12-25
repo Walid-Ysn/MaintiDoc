@@ -6,15 +6,18 @@ Scénarios : classification, manuel, ticket, refus.
 
 Étapes :
 1. Évaluer le modèle de base sur validation.jsonl.
-2. Entraîner un adaptateur LoRA sur train.jsonl (SFT).
-3. Enregistrer l'adaptateur, puis le recharger avec le modèle de base.
-4. Évaluer le modèle adapté sur validation.jsonl et comparer avec le modèle de base.
+2. Entraîner un adaptateur LoRA avec TRL SFTTrainer/SFTConfig sur train.jsonl,
+   avec évaluation de la validation loss, checkpoints et courbes d'apprentissage.
+3. Enregistrer le meilleur adaptateur, puis le recharger avec le modèle de base.
+4. Évaluer le modèle adapté sur validation.jsonl, comparer avec le modèle de base
+   et tester sur test.jsonl.
 5. Fusionner l'adaptateur avec le modèle de base et sauvegarder le modèle fusionné.
 """
 
 from __future__ import annotations
 
 import argparse
+import gc
 import json
 import random
 import re
@@ -149,10 +152,11 @@ def assess_prediction(
         }
 
     if scenario == "ticket":
+        expected_payload = extract_json_object(expected_content) or {}
         expected = {
-            "category": normalize_category((extract_json_object(expected_content) or {}).get("category")),
-            "priorite": normalize_priorite((extract_json_object(expected_content) or {}).get("priorite")),
-            "bloquant": normalize_bool((extract_json_object(expected_content) or {}).get("bloquant")),
+            "category": normalize_category(expected_payload.get("category")),
+            "priorite": normalize_priorite(expected_payload.get("priorite")),
+            "bloquant": normalize_bool(expected_payload.get("bloquant")),
         }
         payload = parse_ticket(raw_output)
         matches = {
@@ -340,27 +344,23 @@ def tokenize_example(
     prompt_ids = tokenizer(prompt, add_special_tokens=False)["input_ids"]
     full_ids = tokenizer(full_text, add_special_tokens=False)["input_ids"]
     full_ids = full_ids[:max_length]
-    labels = list(full_ids)
-    for position in range(min(len(prompt_ids), len(labels))):
-        labels[position] = -100
+    mask_length = min(len(prompt_ids), len(full_ids))
+    labels = [-100] * mask_length + full_ids[mask_length:]
     return {"input_ids": full_ids, "attention_mask": [1] * len(full_ids), "labels": labels}
 
 
 def train_adapter(
     tokenizer: Any,
     train_examples: list[dict[str, Any]],
+    eval_examples: list[dict[str, Any]],
     output_dir: Path,
     args: argparse.Namespace,
-) -> None:
+) -> dict[str, Any]:
     import torch
+    from datasets import Dataset
     from peft import LoraConfig, get_peft_model, prepare_model_for_kbit_training
-    from transformers import (
-        AutoModelForCausalLM,
-        BitsAndBytesConfig,
-        DataCollatorForSeq2Seq,
-        Trainer,
-        TrainingArguments,
-    )
+    from transformers import AutoModelForCausalLM, BitsAndBytesConfig
+    from trl import SFTConfig, SFTTrainer
 
     print("Chargement du modèle de base quantifié en 4 bits pour l'entraînement...", flush=True)
     quantization_config = BitsAndBytesConfig(
@@ -393,23 +393,39 @@ def train_adapter(
     model = get_peft_model(model, lora_config)
     model.print_trainable_parameters()
 
-    tokenized = [
-        tokenize_example(tokenizer, example, args.max_seq_length)
-        for example in train_examples
-    ]
-    tokenized = [item for item in tokenized if any(label != -100 for label in item["labels"])]
-    print(f"Exemples d'entraînement tokenisés : {len(tokenized)}", flush=True)
+    def make_dataset(examples: list[dict[str, Any]]) -> Any:
+        rows = [
+            tokenize_example(tokenizer, example, args.max_seq_length)
+            for example in examples
+        ]
+        rows = [row for row in rows if any(label != -100 for label in row["labels"])]
+        return Dataset.from_list(rows)
 
-    training_args = TrainingArguments(
-        output_dir=str(output_dir / "trainer_state"),
+    train_dataset = make_dataset(train_examples)
+    eval_dataset = make_dataset(eval_examples)
+    print(
+        f"Exemples tokenisés : {len(train_dataset)} entraînement, "
+        f"{len(eval_dataset)} validation",
+        flush=True,
+    )
+
+    training_args = SFTConfig(
+        output_dir=str(args.checkpoint_dir),
         per_device_train_batch_size=args.batch_size,
+        per_device_eval_batch_size=args.eval_batch_size,
         gradient_accumulation_steps=args.gradient_accumulation_steps,
         num_train_epochs=args.epochs,
         learning_rate=args.learning_rate,
         lr_scheduler_type="cosine",
         warmup_steps=2,
-        logging_steps=5,
-        save_strategy="no",
+        logging_steps=1,
+        logging_first_step=True,
+        eval_strategy="epoch",
+        save_strategy="epoch",
+        save_total_limit=2,
+        load_best_model_at_end=True,
+        metric_for_best_model="eval_loss",
+        greater_is_better=False,
         report_to=[],
         use_cpu=True,
         bf16=False,
@@ -417,22 +433,165 @@ def train_adapter(
         optim="adamw_torch",
         dataloader_pin_memory=False,
         seed=42,
+        max_length=args.max_seq_length,
+        dataset_kwargs={"skip_prepare_dataset": True},
     )
-    trainer = Trainer(
+    trainer = SFTTrainer(
         model=model,
         args=training_args,
-        train_dataset=tokenized,
-        data_collator=DataCollatorForSeq2Seq(tokenizer, padding=True, label_pad_token_id=-100),
+        train_dataset=train_dataset,
+        eval_dataset=eval_dataset,
+        processing_class=tokenizer,
     )
     trainer.train()
+    log_history = list(trainer.state.log_history)
+    best_checkpoint = trainer.state.best_model_checkpoint
     output_dir.mkdir(parents=True, exist_ok=True)
-    model.save_pretrained(str(output_dir))
+    trainer.model.save_pretrained(str(output_dir))
     tokenizer.save_pretrained(str(output_dir))
+    print(f"Adaptateur LoRA enregistré dans {output_dir}", flush=True)
     del trainer, model
-    import gc
-
     gc.collect()
-    torch.cuda.empty_cache() if torch.cuda.is_available() else None
+    if torch.cuda.is_available():
+        torch.cuda.empty_cache()
+    return {"log_history": log_history, "best_checkpoint": best_checkpoint}
+
+
+def summarize_training(
+    log_history: list[dict[str, Any]], best_checkpoint: str | None
+) -> dict[str, Any]:
+    train_points: list[dict[str, Any]] = []
+    eval_points: list[dict[str, Any]] = []
+    for entry in log_history:
+        if not isinstance(entry, dict):
+            continue
+        if entry.get("eval_loss") is not None:
+            eval_points.append(
+                {
+                    "step": entry.get("step"),
+                    "epoch": entry.get("epoch"),
+                    "eval_loss": float(entry["eval_loss"]),
+                }
+            )
+        elif entry.get("loss") is not None:
+            train_points.append(
+                {
+                    "step": entry.get("step"),
+                    "epoch": entry.get("epoch"),
+                    "loss": float(entry["loss"]),
+                    "learning_rate": (
+                        float(entry["learning_rate"])
+                        if entry.get("learning_rate") is not None
+                        else None
+                    ),
+                    "grad_norm": (
+                        float(entry["grad_norm"])
+                        if entry.get("grad_norm") is not None
+                        else None
+                    ),
+                }
+            )
+
+    if eval_points:
+        best = min(eval_points, key=lambda point: point["eval_loss"])
+        last = eval_points[-1]
+        overfitting = (
+            len(eval_points) >= 2 and last["eval_loss"] > best["eval_loss"] + 0.05
+        )
+        if overfitting:
+            comment = (
+                "La validation loss remonte après son minimum : "
+                "surapprentissage possible."
+            )
+        elif len(eval_points) >= 2:
+            comment = (
+                "La validation loss diminue ou reste stable : "
+                "pas de surapprentissage détecté."
+            )
+        else:
+            comment = (
+                "Une seule évaluation : impossible de conclure sur le surapprentissage."
+            )
+        best_eval_loss = best["eval_loss"]
+        last_eval_loss = last["eval_loss"]
+        best_epoch = best.get("epoch")
+    else:
+        best_eval_loss = None
+        last_eval_loss = None
+        best_epoch = None
+        overfitting = False
+        comment = "Aucune validation loss enregistrée."
+
+    return {
+        "train_points": train_points,
+        "eval_points": eval_points,
+        "best_checkpoint": best_checkpoint,
+        "best_epoch": best_epoch,
+        "best_eval_loss": best_eval_loss,
+        "last_eval_loss": last_eval_loss,
+        "overfitting_detected": overfitting,
+        "comment": comment,
+    }
+
+
+def plot_training_curves(history: dict[str, Any], curves_file: Path) -> None:
+    import matplotlib
+
+    matplotlib.use("Agg")
+    import matplotlib.pyplot as plt
+
+    train_points = history["train_points"]
+    eval_points = history["eval_points"]
+    figure, axes = plt.subplots(1, 3, figsize=(15, 4.5))
+
+    axis = axes[0]
+    if train_points:
+        axis.plot(
+            [point["step"] for point in train_points],
+            [point["loss"] for point in train_points],
+            label="Training loss",
+        )
+    if eval_points:
+        axis.plot(
+            [point["step"] for point in eval_points],
+            [point["eval_loss"] for point in eval_points],
+            marker="o",
+            label="Validation loss",
+        )
+    axis.set_title("Loss (entraînement et validation)")
+    axis.set_xlabel("Pas")
+    axis.set_ylabel("Loss")
+    axis.legend()
+    axis.grid(alpha=0.3)
+
+    axis = axes[1]
+    lr_points = [point for point in train_points if point["learning_rate"] is not None]
+    if lr_points:
+        axis.plot(
+            [point["step"] for point in lr_points],
+            [point["learning_rate"] for point in lr_points],
+        )
+    axis.set_title("Learning rate")
+    axis.set_xlabel("Pas")
+    axis.set_ylabel("Learning rate")
+    axis.grid(alpha=0.3)
+
+    axis = axes[2]
+    grad_points = [point for point in train_points if point["grad_norm"] is not None]
+    if grad_points:
+        axis.plot(
+            [point["step"] for point in grad_points],
+            [point["grad_norm"] for point in grad_points],
+        )
+    axis.set_title("Norme du gradient")
+    axis.set_xlabel("Pas")
+    axis.set_ylabel("Norme du gradient")
+    axis.grid(alpha=0.3)
+
+    figure.tight_layout()
+    curves_file.parent.mkdir(parents=True, exist_ok=True)
+    figure.savefig(curves_file, dpi=120)
+    plt.close(figure)
 
 
 def load_quantized_model(args: argparse.Namespace) -> tuple[Any, Any]:
@@ -463,27 +622,31 @@ def evaluate_base(args: argparse.Namespace, validation: list[dict[str, Any]]) ->
     model, tokenizer = load_quantized_model(args)
     result = evaluate(model, tokenizer, validation, args.max_new_tokens, args.eval_batch_size)
     del model
-    import gc
-
     gc.collect()
     return result
 
 
-def evaluate_adapter(args: argparse.Namespace, validation: list[dict[str, Any]]) -> dict[str, Any]:
-    import gc
+def evaluate_adapter(
+    args: argparse.Namespace,
+    validation: list[dict[str, Any]],
+    test: list[dict[str, Any]] | None = None,
+) -> tuple[dict[str, Any], dict[str, Any] | None]:
     from peft import PeftModel
 
     print("Rechargement du modèle de base avec l'adaptateur LoRA...", flush=True)
     base_model, tokenizer = load_quantized_model(args)
     model = PeftModel.from_pretrained(base_model, str(args.adapter_dir))
     result = evaluate(model, tokenizer, validation, args.max_new_tokens, args.eval_batch_size)
+    test_result = None
+    if test:
+        print("Évaluation de l'adaptateur sur test.jsonl...", flush=True)
+        test_result = evaluate(model, tokenizer, test, args.max_new_tokens, args.eval_batch_size)
     del model, base_model
     gc.collect()
-    return result
+    return result, test_result
 
 
 def merge_adapter(args: argparse.Namespace) -> None:
-    import gc
     import torch
     from peft import PeftModel
     from transformers import AutoModelForCausalLM, AutoTokenizer
@@ -503,7 +666,8 @@ def merge_adapter(args: argparse.Namespace) -> None:
     print(f"Modèle fusionné sauvegardé dans {args.merged_dir}", flush=True)
     del merged, model, base_model
     gc.collect()
-    torch.cuda.empty_cache() if torch.cuda.is_available() else None
+    if torch.cuda.is_available():
+        torch.cuda.empty_cache()
 
 
 def print_comparison(base: dict[str, Any], adapted: dict[str, Any]) -> None:
@@ -550,6 +714,10 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--adapter-dir", type=Path, default=ROOT / "models" / "lora_adapter")
     parser.add_argument("--merged-dir", type=Path, default=ROOT / "models" / "qwen2.5-1.5b-instruct-lora-merged")
     parser.add_argument("--results-file", type=Path, default=ROOT / "outputs" / "finetuning_results.json")
+    parser.add_argument("--test-file", type=Path, default=ROOT / "test.jsonl")
+    parser.add_argument("--checkpoint-dir", type=Path, default=ROOT / "models" / "lora_checkpoints")
+    parser.add_argument("--history-file", type=Path, default=ROOT / "outputs" / "training_history.json")
+    parser.add_argument("--curves-file", type=Path, default=ROOT / "outputs" / "courbes_apprentissage.png")
     parser.add_argument("--scenarios", default="", help="Liste séparée par des virgules; vide = tous")
     parser.add_argument("--max-train-samples", type=int, default=0, help="0 = tous les exemples")
     parser.add_argument("--max-eval-samples", type=int, default=0, help="0 = tous les exemples")
@@ -573,15 +741,21 @@ def main() -> None:
     selected = [name.strip() for name in args.scenarios.split(",") if name.strip()]
     train_examples = filter_scenarios(load_jsonl(args.train_file), selected)
     validation_examples = filter_scenarios(load_jsonl(args.validation_file), selected)
+    test_examples: list[dict[str, Any]] = []
+    if args.test_file.is_file():
+        test_examples = filter_scenarios(load_jsonl(args.test_file), selected)
+    else:
+        print(f"Jeu de test absent ({args.test_file}) : évaluation test ignorée.")
     if args.max_train_samples > 0 and len(train_examples) > args.max_train_samples:
         train_examples = random.Random(42).sample(train_examples, args.max_train_samples)
     if args.max_eval_samples > 0:
         validation_examples = validation_examples[: args.max_eval_samples]
+        test_examples = test_examples[: args.max_eval_samples]
     if not train_examples or not validation_examples:
         raise ValueError("Le jeu d'entraînement ou de validation est vide.")
     print(
         f"Jeu de données : {len(train_examples)} entraînement, "
-        f"{len(validation_examples)} validation",
+        f"{len(validation_examples)} validation, {len(test_examples)} test",
         flush=True,
     )
 
@@ -597,13 +771,40 @@ def main() -> None:
     tokenizer = AutoTokenizer.from_pretrained(args.model_name)
     if tokenizer.pad_token is None:
         tokenizer.pad_token = tokenizer.eos_token
-    train_adapter(tokenizer, train_examples, args.adapter_dir, args)
+    run_info = train_adapter(
+        tokenizer, train_examples, validation_examples, args.adapter_dir, args
+    )
+    history = summarize_training(run_info["log_history"], run_info["best_checkpoint"])
+    args.history_file.parent.mkdir(parents=True, exist_ok=True)
+    args.history_file.write_text(
+        json.dumps(
+            {**history, "log_history": run_info["log_history"]},
+            ensure_ascii=False,
+            indent=2,
+            default=float,
+        ),
+        encoding="utf-8",
+    )
+    plot_training_curves(history, args.curves_file)
+    print(
+        f"Meilleur checkpoint : {run_info['best_checkpoint']} "
+        f"(eval_loss={history['best_eval_loss']})",
+        flush=True,
+    )
+    print(f"Analyse : {history['comment']}", flush=True)
 
-    adapted_result = evaluate_adapter(args, validation_examples)
+    adapted_result, test_result = evaluate_adapter(
+        args, validation_examples, test_examples or None
+    )
     print("Résultats modèle adapté :", json.dumps(adapted_result["metrics"], ensure_ascii=False))
     args.results_file.with_name("adapted_eval.json").write_text(
         json.dumps(adapted_result, ensure_ascii=False, indent=2), encoding="utf-8"
     )
+    if test_result is not None:
+        print("Résultats sur test.jsonl :", json.dumps(test_result["metrics"], ensure_ascii=False))
+        args.results_file.with_name("test_eval.json").write_text(
+            json.dumps(test_result, ensure_ascii=False, indent=2), encoding="utf-8"
+        )
 
     print_comparison(base_result["metrics"], adapted_result["metrics"])
 
@@ -615,16 +816,29 @@ def main() -> None:
             return None
         return after - before
 
-    args.results_file.parent.mkdir(parents=True, exist_ok=True)
     payload = {
         "model_name": args.model_name,
         "train_file": str(args.train_file),
         "validation_file": str(args.validation_file),
+        "test_file": str(args.test_file) if test_examples else None,
         "scenarios": selected or list(SCENARIOS),
         "adapter_dir": str(args.adapter_dir),
         "merged_dir": None if args.skip_merge else str(args.merged_dir),
+        "training": {
+            "checkpoint_dir": str(args.checkpoint_dir),
+            "history_file": str(args.history_file),
+            "curves_file": str(args.curves_file),
+            "best_checkpoint": run_info["best_checkpoint"],
+            "best_epoch": history["best_epoch"],
+            "best_eval_loss": history["best_eval_loss"],
+            "last_eval_loss": history["last_eval_loss"],
+            "eval_points": history["eval_points"],
+            "overfitting_detected": history["overfitting_detected"],
+            "comment": history["comment"],
+        },
         "base": base_result,
         "adapted": adapted_result,
+        "test": test_result,
         "comparison": {
             "passed_rate_delta": delta(
                 base_result["metrics"]["passed_rate"],
