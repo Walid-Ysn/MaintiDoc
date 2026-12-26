@@ -10,3 +10,5 @@ outputs/
 data/maintidoc_tickets.db
 data/*RetrievalAugmented*
 extracted_images/2cf4d90f*
+fine_tuning/partie2/checkpoints/
+fine_tuning/partie2/adaptateur_lora/

@@ -100,6 +100,11 @@ Ces chiffres proviennent d'un entraînement court sur CPU. Pour de meilleurs ré
 
 Pour utiliser le modèle fusionné dans Ollama, convertir le dossier `models/qwen2.5-1.5b-instruct-lora-merged/` en GGUF (par exemple avec `llama.cpp`), puis créer un Modelfile pointant vers ce fichier GGUF.
 
+## Ateliers de fine-tuning — Parties 1 et 2
+
+- `fine_tuning/partie1/partie1_concepts_fine_tuning.ipynb` : rappel des concepts fondamentaux (pré-entraînement continu, SFT, RLHF/PPO, DPO, full fine-tuning, PEFT/LoRA, matrices A et B, gel des poids, quantification 4 bits NF4, réduction de la mémoire), avec des démonstrations exécutables sur CPU et le lien avec le QLoRA de MaintiDoc.
+- `fine_tuning/partie2/partie2_finetuning_multimodal_factures.ipynb` : fine-tuning multimodal de `Qwen/Qwen2.5-VL-3B-Instruct` pour extraire des factures en JSON (jeu de données synthétique, prompts image/prompt/completion, LoRA sur `q_proj` et `v_proj`, `SFTConfig`/`SFTTrainer`, courbes, meilleur checkpoint, surapprentissage, évaluation avant/après, nouvelles factures). Détails et limites dans `fine_tuning/partie2/README.md`.
+
 ## Serveur MCP et agent
 
 Le serveur `mcp_server.py` expose les outils MaintiDoc via FastMCP en transport streamable HTTP (`http://127.0.0.1:23000/mcp`) :
