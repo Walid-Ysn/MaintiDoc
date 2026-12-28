@@ -266,6 +266,40 @@ def classify_request(description: str) -> dict[str, Any]:
         return {"description": description, "error": f"Classification indisponible : {exc}"}
 
 
+def extract_invoice_image(image_path: str) -> dict[str, Any]:
+    """Extrait une facture image située dans le dossier du projet (lecture seule)."""
+    from multimodal_extraction import extraire_facture
+
+    chemin = Path(image_path.strip())
+    if not chemin.is_absolute():
+        chemin = ROOT / chemin
+    try:
+        resolu = chemin.resolve(strict=True)
+    except (OSError, RuntimeError):
+        return {"error": f"Image introuvable : {image_path}"}
+    if ROOT.resolve() not in resolu.parents:
+        return {"error": "L'image doit se trouver dans le dossier du projet."}
+    if resolu.suffix.lower() not in (".jpg", ".jpeg", ".png", ".webp"):
+        return {"error": "Format d'image non pris en charge (jpg, jpeg, png, webp)."}
+    if resolu.stat().st_size > 10 * 1024 * 1024:
+        return {"error": "L'image dépasse la limite de 10 Mo."}
+    settings = get_settings()
+    runtime = {
+        "ollama_url": settings["ollama_url"],
+        "extract_model": os.getenv(
+            "OLLAMA_EXTRACT_MODEL",
+            os.getenv("OLLAMA_VISION_MODEL", "qwen2.5vl:3b"),
+        ),
+        "timeout": settings["model_timeout"],
+    }
+    try:
+        result = extraire_facture(resolu.read_bytes(), runtime)
+    except Exception as exc:
+        return {"error": f"Extraction indisponible : {exc}"}
+    result["image"] = str(resolu.relative_to(ROOT.resolve()))
+    return result
+
+
 mcp = None
 
 
@@ -323,6 +357,16 @@ def _build_server():
             return json.dumps({"ticket": ticket}, ensure_ascii=False)
         except Exception as exc:
             return json.dumps({"error": str(exc)}, ensure_ascii=False)
+
+    @server.tool()
+    def extraire_facture(image_path: str) -> str:
+        """Extrait les champs d'une facture au format image en JSON structuré (lecture seule).
+
+        Args:
+            image_path: Chemin local d'une image de facture (jpg, jpeg, png, webp).
+        """
+        result = extract_invoice_image(image_path)
+        return json.dumps(result, ensure_ascii=False)
 
     @server.tool()
     def lister_tickets() -> str:

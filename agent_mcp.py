@@ -110,6 +110,8 @@ SYSTEM_PROMPT = (
     "Un humain approuve la création avant exécution.\n"
     "- lister_tickets : pour consulter les tickets enregistrés.\n"
     "- consulter_ticket : pour consulter un ticket par son identifiant.\n"
+    "- extraire_facture : pour extraire en JSON les champs d'une facture image "
+    "(chemin local fourni par l'utilisateur). Outil en lecture seule.\n"
     "Règles : ne donne jamais d'instruction dangereuse et n'exécute aucune action sur un "
     "équipement. Ne répète jamais de donnée personnelle (e-mail, téléphone, carte) : "
     "elles sont masquées avant analyse. Si une création de ticket est refusée, ne réessaie "

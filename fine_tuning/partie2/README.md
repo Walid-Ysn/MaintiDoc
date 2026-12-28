@@ -62,6 +62,16 @@ Variables d'environnement optionnelles :
 
 ## État d'exécution et limites
 
+- **Avant fine-tuning — modèle de base `qwen2.5vl:3b` via Ollama** (`fine_tuning/partie2/eval_base_ollama.py`, résultats dans `outputs/partie2_base_eval.json`) :
+
+| Jeu | Factures | JSON parsable | Format JSON conforme | Champs corrects | Factures entièrement correctes |
+| --- | --- | --- | --- | --- | --- |
+| validation | 8 | 100 % | 62,5 % | 87,5 % | 37,5 % |
+| test | 8 | 100 % | 25,0 % | 90,0 % | 12,5 % |
+| nouvelles | 4 | 100 % | 50,0 % | 90,0 % | 50,0 % |
+
+  Sur le jeu de test, les champs les plus fragiles sont `devise` (25 %) et `fournisseur` / `total_ttc` (88 % chacun). Le modèle de base lit bien les montants mais se trompe souvent sur le format exact (types) ou sur la devise.
+- **Après fine-tuning — non produit sur cette machine** : l'entraînement LoRA de `Qwen/Qwen2.5-VL-3B-Instruct` sur CPU prend plusieurs heures (génération mesurée à ≈ 0,1 jeton/s). Le notebook produit ces résultats sur GPU.
 - Le pipeline complet du notebook a été testé de bout en bout sur un mini-modèle Qwen2.5-VL aléatoire (10 M paramètres, 4 exemples, 1 époque) : chargement, génération, entraînement `SFTTrainer`, checkpoints, courbes, sauvegarde et rechargement LoRA, évaluations et JSON de résultats. Les métriques de ce test sont nulles (modèle aléatoire) et ne sont pas conservées.
 - Les fonctions de métriques ont été vérifiées sur le jeu de test (prédictions exactes, JSON entouré de texte, bloc Markdown, valeurs fausses, sortie non JSON).
 - L'exécution réelle sur `Qwen/Qwen2.5-VL-3B-Instruct` n'a pas été menée sur ce portable sans GPU, à cause du temps de calcul mesuré ci-dessus. Sur GPU, exécuter le notebook en entier : les courbes, les tableaux Avant / Après / Gain et le JSON de résultats sont alors produits dans `resultats/`, et la section « Analyse et commentaire » du notebook permet de commenter les chiffres obtenus.

@@ -105,6 +105,14 @@ Pour utiliser le modèle fusionné dans Ollama, convertir le dossier `models/qwe
 - `fine_tuning/partie1/partie1_concepts_fine_tuning.ipynb` : rappel des concepts fondamentaux (pré-entraînement continu, SFT, RLHF/PPO, DPO, full fine-tuning, PEFT/LoRA, matrices A et B, gel des poids, quantification 4 bits NF4, réduction de la mémoire), avec des démonstrations exécutables sur CPU et le lien avec le QLoRA de MaintiDoc.
 - `fine_tuning/partie2/partie2_finetuning_multimodal_factures.ipynb` : fine-tuning multimodal de `Qwen/Qwen2.5-VL-3B-Instruct` pour extraire des factures en JSON (jeu de données synthétique, prompts image/prompt/completion, LoRA sur `q_proj` et `v_proj`, `SFTConfig`/`SFTTrainer`, courbes, meilleur checkpoint, surapprentissage, évaluation avant/après, nouvelles factures). Détails et limites dans `fine_tuning/partie2/README.md`.
 
+## Ateliers de fine-tuning — Parties 3 et 4
+
+- `fine_tuning/partie3/distillation.py` et `partie3_distillation.ipynb` : distillation de connaissances professeur → élève, avec les trois types (réponses, distributions, représentations) et le tableau comparatif des techniques (full fine-tuning, LoRA/PEFT, QLoRA, quantification, distillation). Démonstration réelle sur CPU avec un couple réduit `Qwen/Qwen2.5-1.5B-Instruct` → `Qwen/Qwen2.5-0.5B-Instruct`, 4 exemples d'entraînement, 2 d'évaluation, 4 pas par méthode, sortie dans `outputs/partie3_distillation.json` (ignoré par Git). Résultats observés sur la perplexité d'évaluation (élève avant → après) : réponses 4,11 → 4,01 ; distributions 4,11 → 4,21 (accord top-1 avec le professeur 91,4 % avant et après) ; représentations 4,11 → 4,03 avec cosinus des représentations 0,004 → 0,303. Démonstration très courte : ces chiffres illustrent le mécanisme, pas une performance de production.
+- `fine_tuning/partie4/partie4_notebook_pedagogique.ipynb` et `partie4_notebook_epure.ipynb` : intégration du modèle multimodal dans l'architecture agentique (extraction de facture, RAG documentaire, diagnostic d'une photo d'équipement, classification, outils MCP).
+- `multimodal_extraction.py` : extraction de facture en JSON validé, métriques de la Partie 2, diagnostic d'image. Utilisé par les notebooks, l'interface Streamlit et le serveur MCP.
+- `fine_tuning/partie2/eval_base_ollama.py` : évaluation « Avant fine-tuning » du modèle vision de base via Ollama (sans entraînement), écrite dans `outputs/partie2_base_eval.json`. L'évaluation « Après fine-tuning » exige l'exécution du notebook de la Partie 2 sur GPU.
+- Pages Streamlit : « Factures et diagnostic » (extraction d'une facture, diagnostic d'une photo puis recherche RAG) et « Fine-tuning et distillation » (résultats des Parties 1 à 4).
+
 ## Serveur MCP et agent
 
 Le serveur `mcp_server.py` expose les outils MaintiDoc via FastMCP en transport streamable HTTP (`http://127.0.0.1:23000/mcp`) :
@@ -114,6 +122,7 @@ Le serveur `mcp_server.py` expose les outils MaintiDoc via FastMCP en transport 
 - `creer_ticket` : enregistre un ticket dans SQLite (`TICKETS_DB_PATH`, par défaut `data/maintidoc_tickets.db`).
 - `lister_tickets` : liste les tickets enregistrés.
 - `consulter_ticket` : consulte un ticket par son identifiant (lecture seule).
+- `extraire_facture` : extrait en JSON validé les champs d'une facture image située dans le dossier du projet (lecture seule).
 
 L'agent `agent_mcp.py` se connecte au serveur comme client MCP et l'orchestre avec LangGraph :
 
