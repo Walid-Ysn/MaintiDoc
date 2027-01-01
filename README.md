@@ -167,10 +167,16 @@ Commandes disponibles : `/ask`, photo avec légende `/analyze`, `/history ID`, `
 
 ## Adaptation et évaluation du reranker
 
-Le dépôt fournit les scripts, mais pas de jugements de pertinence vérifiés. Le fichier d'entraînement attendu contient une paire par ligne avec `query`, `passage` et `relevance` binaire (`1` pertinent, `0` non pertinent). N'utilisez pas les jeux de classification de tickets comme labels de pertinence.
+Le dépôt fournit un générateur de candidats, mais pas de jugements de pertinence vérifiés. Pour créer `data/reranker_seed_candidates.jsonl` à partir des PDF de `data/`, lancez :
+
+```powershell
+.\.venv\Scripts\python.exe scripts/generate_reranker_candidates.py --pairs 800
+```
+
+Le générateur déduplique les PDF, extrait des passages, construit des questions par mots-clés et propose un passage positif et un négatif d'un autre document. Chaque ligne porte `verified: false` : ce sont des labels heuristiques, pas des exemples validés. Un technicien doit contrôler le passage, la question et le label, corriger `relevance` si nécessaire puis mettre `verified` à `true`. Ne marquez pas automatiquement toutes les lignes comme vérifiées. Le fichier d'entraînement contient une paire par ligne avec `query`, `passage`, `relevance` binaire (`1` pertinent, `0` non pertinent) et `verified: true`. N'utilisez pas les jeux de classification de tickets comme labels de pertinence.
 
 ```json
-{"query":"Comment contrôler la pompe ?","passage":"Vérifier l'alimentation avant toute intervention.","relevance":1}
+{"query":"Comment contrôler la pompe ?","passage":"Vérifier l'alimentation avant toute intervention.","relevance":1,"verified":true}
 ```
 
 Après constitution d'au moins 800 paires vérifiées, adaptez et versionnez un CrossEncoder dans un nouveau dossier :

@@ -90,7 +90,17 @@ class ClassificationOutput(BaseModel):
 
 CLASSIFICATION_PROMPT = (
     "Tu es l'assistant MaintiDoc. Classe la demande de maintenance en JSON strict "
-    "avec les clés category, priorite et bloquant. N'ajoute aucun texte hors du JSON."
+    "avec les clés category, priorite et bloquant. Catégories : plomberie pour eau, "
+    "canalisations, sanitaires et pompes de relevage; electricite pour câbles, circuits "
+    "et tableaux; climatisation pour ventilation et froid; mecanique pour moteurs, "
+    "transmissions, convoyeurs et machines; securite pour protections, incendie et "
+    "évacuation; informatique pour logiciels et réseaux. Choisis le domaine de "
+    "l'équipement concerné, pas le niveau de risque. Priorité critique seulement en cas "
+    "de danger immédiat ou d'arrêt total explicitement décrit; haute pour une panne "
+    "importante ou un équipement inutilisable; moyenne si un contournement reste possible; "
+    "basse pour le confort ou le préventif mineur. bloquant=true seulement si la demande "
+    "indique que l'activité ou l'usage de l'équipement est empêché. N'invente pas de "
+    "conséquence absente de la description. N'ajoute aucun texte hors du JSON."
 )
 
 

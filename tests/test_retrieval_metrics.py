@@ -8,9 +8,15 @@ from pathlib import Path
 from retrieval_metrics import mean_ranking_metrics, mrr_at_k, ndcg_at_k
 from scripts.evaluate_reranker import load_queries, score_model
 from scripts.finetune_reranker import load_pairs
+from scripts.generate_reranker_candidates import _clean_page_text
 
 
 class RetrievalMetricsTests(unittest.TestCase):
+    def test_candidate_generator_masks_email_addresses(self) -> None:
+        cleaned = _clean_page_text("Contact: jane.doe@example.com for details.")
+        self.assertNotIn("jane.doe@example.com", cleaned)
+        self.assertIn("[EMAIL_MASQUE]", cleaned)
+
     def test_perfect_ranking_has_unit_scores(self) -> None:
         self.assertEqual(ndcg_at_k([3, 1, 0], 5), 1.0)
         self.assertEqual(mrr_at_k([3, 1, 0], 10), 1.0)
@@ -37,8 +43,8 @@ class RetrievalMetricsTests(unittest.TestCase):
                 "\n".join(
                     json.dumps(row)
                     for row in (
-                        {"query": "question", "passage": "pertinent", "relevance": 1},
-                        {"query": "question", "passage": "non pertinent", "relevance": 0},
+                        {"query": "question", "passage": "pertinent", "relevance": 1, "verified": True},
+                        {"query": "question", "passage": "non pertinent", "relevance": 0, "verified": True},
                     )
                 ),
                 encoding="utf-8",
@@ -46,10 +52,17 @@ class RetrievalMetricsTests(unittest.TestCase):
             self.assertEqual(len(load_pairs(data_path)), 2)
 
             data_path.write_text(
-                json.dumps({"query": "question", "passage": "texte", "relevance": 2}),
+                json.dumps({"query": "question", "passage": "texte", "relevance": 2, "verified": True}),
                 encoding="utf-8",
             )
             with self.assertRaisesRegex(ValueError, "relevance 0/1"):
+                load_pairs(data_path)
+
+            data_path.write_text(
+                json.dumps({"query": "question", "passage": "texte", "relevance": 1, "verified": False}),
+                encoding="utf-8",
+            )
+            with self.assertRaisesRegex(ValueError, "verified=true"):
                 load_pairs(data_path)
 
     def test_evaluator_scores_the_original_candidate_order(self) -> None:

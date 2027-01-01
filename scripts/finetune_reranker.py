@@ -30,9 +30,10 @@ def load_pairs(path: Path) -> list[dict[str, Any]]:
                 or not isinstance(row.get("passage"), str)
                 or not row["passage"].strip()
                 or row.get("relevance") not in (0, 1)
+                or row.get("verified") is not True
             ):
                 raise ValueError(
-                    f"Ligne {line_number} invalide: query, passage et relevance 0/1 sont requis."
+                    f"Ligne {line_number} invalide: query/passage, relevance 0/1 et verified=true sont requis."
                 )
             pairs.append(row)
     if not pairs:
