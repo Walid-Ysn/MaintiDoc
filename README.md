@@ -214,7 +214,11 @@ Exécuter les tests ciblés :
 
 ## Démonstration vidéo
 
-Une démonstration silencieuse de 24 secondes présente Streamlit et Telegram, avec les captures des scénarios `/ask`, analyse de figure et réponse prudente : [docs/demo_maintidoc.mp4](docs/demo_maintidoc.mp4).
+Une démonstration silencieuse de 24 secondes présente Streamlit et Telegram, avec les captures des scénarios `/ask`, analyse de figure et réponse prudente.
+
+[![Démonstration MaintiDoc](docs/captures/demo_streamlit_figure_wait.png)](docs/demo_maintidoc.mp4)
+
+▶ [Lire ou télécharger la vidéo de démonstration](docs/demo_maintidoc.mp4)
 
 ### Évaluation manuelle des réponses et des sources
 
@@ -313,10 +317,4 @@ en veillant à ne pas inclure de données confidentielles.
 
 ![Question, attente documentaire et explication comparative](docs/captures/telegram_2027-01-01_recurrence_attention.png)
 
-</details>
-
-<details>
-<video src="docs/demo_maintidoc.mp4" controls width="100%">
-  Votre navigateur ne prend pas en charge la lecture de cette vidéo.
-</video>
 </details>
