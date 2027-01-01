@@ -315,6 +315,8 @@ en veillant à ne pas inclure de données confidentielles.
 
 </details>
 
+<details>
 <video src="docs/demo_maintidoc.mp4" controls width="100%">
   Votre navigateur ne prend pas en charge la lecture de cette vidéo.
 </video>
+</details>
