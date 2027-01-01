@@ -110,9 +110,8 @@ Pour utiliser le modèle fusionné dans Ollama, convertir le dossier `models/qwe
 
 - `fine_tuning/partie3/distillation.py` et `partie3_distillation.ipynb` : distillation de connaissances professeur → élève, avec les trois types (réponses, distributions, représentations) et le tableau comparatif des techniques (full fine-tuning, LoRA/PEFT, QLoRA, quantification, distillation). Démonstration réelle sur CPU avec un couple réduit `Qwen/Qwen2.5-1.5B-Instruct` → `Qwen/Qwen2.5-0.5B-Instruct`, 4 exemples d'entraînement, 2 d'évaluation, 4 pas par méthode, sortie dans `outputs/partie3_distillation.json` (ignoré par Git). Résultats observés sur la perplexité d'évaluation (élève avant → après) : réponses 4,11 → 4,01 ; distributions 4,11 → 4,21 (accord top-1 avec le professeur 91,4 % avant et après) ; représentations 4,11 → 4,03 avec cosinus des représentations 0,004 → 0,303. Démonstration très courte : ces chiffres illustrent le mécanisme, pas une performance de production.
 - `fine_tuning/partie4/partie4_notebook_pedagogique.ipynb` et `partie4_notebook_epure.ipynb` : intégration du modèle multimodal dans l'architecture agentique (extraction de facture, RAG documentaire, diagnostic d'une photo d'équipement, classification, outils MCP).
-- `multimodal_extraction.py` : extraction de facture en JSON validé, métriques de la Partie 2, diagnostic d'image. Utilisé par les notebooks, l'interface Streamlit et le serveur MCP.
+- `multimodal_extraction.py` : extraction de facture en JSON validé, métriques de la Partie 2 et diagnostic d'image. Utilisé par les notebooks et le serveur MCP.
 - `fine_tuning/partie2/eval_base_ollama.py` : évaluation « Avant fine-tuning » du modèle vision de base via Ollama (sans entraînement), écrite dans `outputs/partie2_base_eval.json`. L'évaluation « Après fine-tuning » exige l'exécution du notebook de la Partie 2 sur GPU.
-- Pages Streamlit : « Factures et diagnostic » (extraction d'une facture, diagnostic d'une photo puis recherche RAG) et « Fine-tuning et distillation » (résultats des Parties 1 à 4).
 
 ## Serveur MCP et agent
 
@@ -213,6 +212,10 @@ Exécuter les tests ciblés :
 .\.venv\Scripts\python.exe -m unittest discover -s tests -v
 ```
 
+## Démonstration vidéo
+
+Une démonstration silencieuse de 24 secondes présente Streamlit et Telegram, avec les captures des scénarios `/ask`, analyse de figure et réponse prudente : [docs/demo_maintidoc.mp4](docs/demo_maintidoc.mp4).
+
 ### Évaluation manuelle des réponses et des sources
 
 Les tests automatisés vérifient le comportement du code, mais ne mesurent pas la
@@ -249,6 +252,8 @@ en veillant à ne pas inclure de données confidentielles.
 | 2026-12-06 | Recherche textuelle — « Pourquoi le Transformer peut-il traiter les séquences sans récurrence, et quel mécanisme utilise-t-il à la place ? » | `attentionisallyouneed.pdf`; modèles/configuration non notés | Partiellement : l'attention est correctement identifiée, mais certains détails sur l'enchaînement des couches sont mélangés. | Attendu : passage expliquant la parallélisation et l'attention; sources visibles p. 2 (texte), p. 3 et p. 4 (figures). | L'interface annonce 4 sources; les captures permettent d'en identifier 3. |
 | 2026-12-06 | Question textuelle — « À quoi servent les encodages positionnels dans le Transformer ? » | `attentionisallyouneed.pdf`; modèles/configuration non notés | Partiellement : l'explication initiale sur l'ajout d'information de position est pertinente, mais la réponse dérive ensuite vers des détails de la table 3 sur `dk` et les variantes d'encodage. | Source citée : p. 9 (texte, table 3) et p. 4 (figure d'attention multi-têtes). La p. 9 apporte un contexte sur les variantes d'encodage, mais ne justifie pas à elle seule toute l'explication; la figure p. 4 est peu pertinente pour la question. | 3 sources affichées dans l'interface; vérifier la réponse contre le passage du PDF sur les encodages positionnels. |
 | 2026-12-06 | Figure avec image jointe — « Expliquez cette figure » | `attentionisallyouneed.pdf`; modèles/configuration non visibles sur les captures | Partiellement : la réponse décrit les piles encodeur/décodeur et leurs sous-couches, mais la formulation de la sous-couche feed-forward est imprécise. | Essai local : texte des p. 2–3 et figure p. 3; vérifier que l'interface cite bien les deux pages. | Deux captures : l'image jointe puis la réponse; les références et l'avertissement éventuel ne sont pas visibles dans la capture de la réponse. |
+| 2027-01-01 | `/ask` — « Bonjour, peux-tu confirmer que tu es MaintiDoc ? » | Telegram, PDF `attentionisallyouneed.pdf`/`d87d482d5ae7960e2e43`; modèle texte local | Correct sur le fond : la réponse refuse d'inventer une preuve d'identité et indique que les preuves documentaires ne sont pas disponibles dans les données fournies. | Sources affichées : document PDF, avec complétion automatique des références; aucune capture d'image n'a été jointe à cette question. | La formulation « détails précis... pas clairement lisibles dans les images fournies » était une fuite de contexte visuel devenue hors sujet. Ce comportement doit être corrigé pour `/ask` sans image; le message de travail précédent « Recherche documentaire en cours » apparaît normalement avant la réponse. |
+| 2027-01-01 | `/ask` — « Quelle est la différence entre un modèle séquence-récurrence et l'attention ? » | Telegram, `attentionisallyouneed.pdf` et version indexée `d87d482d5ae7960e2e43_attentionisallyouneed.pdf`; modèle texte local | Réponse pertinente : elle distingue traitement séquentiel factorisé selon les positions, dépendances cachées et avantage de parallélisation de l'attention. | Une source est visible comme `[e7e825cf-8d7e-5cf6-ba96-cedec7ca785d]`, plus deux autres références du PDF; une page est affichée comme `p. ?`, à vérifier contre le PDF. | Le bot explique que les références ont été complétées automatiquement; la citation avec une page inconnue doit être corrigée avant de la considérer comme vérifiée. |
 | À compléter | Reformulation | À compléter | À compléter | À compléter | À compléter |
 | À compléter | Figure demandée | À compléter | À compléter | À compléter | À compléter |
 | À compléter | Recherche par image | À compléter | À compléter | À compléter | À compléter |
@@ -286,6 +291,7 @@ en veillant à ne pas inclure de données confidentielles.
 
 </details>
 
+
 <details>
 <summary>Captures de l'essai 3 — « Expliquez cette figure »</summary>
 
@@ -294,3 +300,21 @@ en veillant à ne pas inclure de données confidentielles.
 ![Réponse générée pour la figure du Transformer](docs/captures/Screenshot%202026-12-06%20230001.png)
 
 </details>
+
+<details>
+<summary>Captures Telegram — vérification d'identité</summary>
+
+![Attente documentaire puis réponse prudente sur l'identité MaintiDoc](docs/captures/telegram_2027-01-01_maintidoc_identity.png)
+
+</details>
+
+<details>
+<summary>Captures Telegram — séquence-récurrence versus attention</summary>
+
+![Question, attente documentaire et explication comparative](docs/captures/telegram_2027-01-01_recurrence_attention.png)
+
+</details>
+
+<video src="docs/demo_maintidoc.mp4" controls width="100%">
+  Votre navigateur ne prend pas en charge la lecture de cette vidéo.
+</video>

@@ -1297,7 +1297,7 @@ def answer_question(
                 model=settings["llm_model"],
                 base_url=settings["ollama_url"],
                 temperature=0.1,
-                num_predict=256,
+                num_predict=512,
                 client_kwargs={"timeout": float(settings["model_timeout"])},
                 keep_alive="30m",
             )
@@ -1347,13 +1347,20 @@ def answer_question(
                         },
                     ],
                     format=GroundedAnswer.model_json_schema(),
-                    options={"temperature": 0.1, "num_predict": 256},
+                    options={"temperature": 0.1, "num_predict": 512},
                     keep_alive="30m",
                 )
                 payload = GroundedAnswer.model_validate_json(
                     response.message.content
                 )
-            except (httpx.TimeoutException, ollama.ResponseError, TimeoutError, RuntimeError):
+            except Exception as exc:
+                if not isinstance(
+                    exc,
+                    (httpx.TimeoutException, ollama.ResponseError, TimeoutError, RuntimeError),
+                ):
+                    error_name = type(exc).__name__
+                    if "ValidationError" not in error_name and "JSON" not in str(exc):
+                        raise
                 fallback_prompt = (
                     format_answer_prompt(
                         visual_description=(
@@ -1363,8 +1370,9 @@ def answer_question(
                             "(aucune : le modèle texte ne reçoit pas d'image)"
                         ),
                     )
-                    + "\n\nAucune photo n'a été fournie à cette requête; ne fais aucune affirmation sur une image reçue. "
-            "L'analyse visuelle a échoué ou dépassé son délai. "
+                    + "\n\nLa sortie visuelle structurée n'était pas complète ou valide. "
+                    "Aucune photo n'a été fournie à cette requête; ne fais aucune affirmation sur une image reçue. "
+                    "L'analyse visuelle a échoué ou dépassé son délai. "
                     "Tu ne reçois "
                     "pas la photo : réponds uniquement à partir des sources "
                     "documentaires récupérées et signale cette limite. Si le texte "
