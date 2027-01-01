@@ -4,6 +4,12 @@ MaintiDoc est un prototype pédagogique qui indexe des manuels PDF dans PostgreS
 
 MaintiDoc est une aide documentaire expérimentale. Il ne pilote aucun équipement, ne garantit pas un diagnostic et ne remplace ni les procédures de sécurité ni un technicien habilité.
 
+## Architecture du système
+
+![Architecture MaintiDoc — assistant documentaire multimodal et agentique](docs/architecture_maintidoc.png)
+
+L'image présente les trois surfaces client (Streamlit, Telegram et Discord), le backend FastAPI sécurisé, l'orchestration LangGraph, le RAG multimodal, les modèles vision-langage, les outils MCP de maintenance et les services de données. Les composants Discord, reranker adapté, Qdrant, MLflow et MinIO restent des adaptations prévues ou non encore déployées selon l'état indiqué dans la matrice des livrables.
+
 ## Fonctions implémentées
 
 - Chargement de plusieurs PDF et indexation de leur texte, tableaux détectés et figures.
@@ -204,7 +210,7 @@ La matrice ci-dessous distingue les livrables présents dans le dépôt, ceux qu
 
 | Référence | Livrable | État dans le projet |
 | --- | --- | --- |
-| L1.1 | Note de cadrage et architecture | Réalisé partiellement : le README décrit l'objectif, la configuration, les limites et les composants; il n'y a pas de document d'architecture séparé. |
+| L1.1 | Note de cadrage et architecture | Réalisé : le README présente l'objectif, les composants, les limites et l'architecture du système dans `docs/architecture_maintidoc.png`. |
 | L1.2 | Pipeline d'ingestion documentaire | Réalisé : extraction PDF, découpage, métadonnées et OCR facultatif via `maintidoc_rag.py` et `scripts/index_pdf.py`. |
 | L1.3 | Index Qdrant et métadonnées | Adapté localement : PGVector est utilisé; les métadonnées sont conservées, mais Qdrant n'est pas le moteur livré. |
 | L1.4 | API FastAPI et chaîne RAG | Réalisé pour la chaîne RAG et l'API FastAPI documentaire; PGVector remplace Qdrant. |
