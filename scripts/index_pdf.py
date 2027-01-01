@@ -56,6 +56,7 @@ def get_settings() -> dict[str, Any]:
         "max_images_per_pdf": int(os.getenv("MAX_IMAGES_PER_PDF", "50")),
         "max_pdf_bytes": int(os.getenv("MAX_PDF_SIZE_MB", "25")) * 1024 * 1024,
         "model_timeout": float(os.getenv("MODEL_TIMEOUT_SECONDS", "650")),
+        "vision_timeout": float(os.getenv("VISION_TIMEOUT_SECONDS", "600")),
         "enable_ocr": os.getenv("ENABLE_OCR", "false").lower() == "true",
         "ocr_language": os.getenv("OCR_LANGUAGE", "fra+eng"),
     }

@@ -83,7 +83,7 @@ def describe_image(image_bytes: bytes, settings: dict[str, Any]) -> str:
     prompt = load_prompt("visual_analysis_v1")
     client = ollama.Client(
         host=settings["ollama_url"],
-        timeout=float(settings["model_timeout"]),
+        timeout=float(settings.get("vision_timeout", settings["model_timeout"])),
     )
     response = client.chat(
         model=settings["vision_model"],
@@ -98,7 +98,7 @@ def describe_image(image_bytes: bytes, settings: dict[str, Any]) -> str:
                 "images": [base64.b64encode(image_bytes).decode("ascii")],
             }
         ],
-        options={"temperature": 0.1},
+        options={"temperature": 0.1, "num_predict": 256},
         keep_alive="30m",
     )
     description = response.message.content.strip()
@@ -357,25 +357,34 @@ def extract_pdf(
                         )
                     generated_description = description is None
                     if description is None:
-                        description = describer(image_bytes).strip()
-                    if not description:
-                        raise RuntimeError("Le modèle n'a renvoyé aucune description.")
-                    if generated_description:
                         try:
-                            _write_description_cache(
-                                description_cache,
-                                image_digest,
-                                str(settings["vision_model"]),
-                                description,
-                            )
-                        except OSError as exc:
+                            description = describer(image_bytes).strip()
+                        except Exception as exc:
+                            warning = str(exc)
+                            if "timed out" not in warning.casefold():
+                                raise
                             warnings.append(
-                                f"Description de la figure page {page_number} "
-                                f"non mise en cache: {exc}"
+                                f"Description différée pour la figure page {page_number}: "
+                                f"délai VLM dépassé ({warning}). CLIP reste disponible."
                             )
-                    figure["description"] = description
-                    figure["indexed"] = True
-                    nodes.append(
+                            description = ""
+                    if description:
+                        if generated_description:
+                            try:
+                                _write_description_cache(
+                                    description_cache,
+                                    image_digest,
+                                    str(settings["vision_model"]),
+                                    description,
+                                )
+                            except OSError as exc:
+                                warnings.append(
+                                    f"Description de la figure page {page_number} "
+                                    f"non mise en cache: {exc}"
+                                )
+                        figure["description"] = description
+                        figure["indexed"] = True
+                        nodes.append(
                         TextNode(
                             id_=_stable_id(document_id, str(page_number), "image", str(image_index)),
                             text=f"Description de la figure de la page {page_number}: {description}",
