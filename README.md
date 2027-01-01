@@ -8,7 +8,7 @@ MaintiDoc est une aide documentaire expérimentale. Il ne pilote aucun équipeme
 
 ![Architecture MaintiDoc — assistant documentaire multimodal et agentique](docs/architecture_maintidoc.png)
 
-L'image présente les trois surfaces client (Streamlit, Telegram et Discord), le backend FastAPI sécurisé, l'orchestration LangGraph, le RAG multimodal, les modèles vision-langage, les outils MCP de maintenance et les services de données. Les composants Discord, reranker adapté, Qdrant, MLflow et MinIO restent des adaptations prévues ou non encore déployées selon l'état indiqué dans la matrice des livrables.
+L'image présente les surfaces client Web/Streamlit, Telegram et Agent MCP, le backend FastAPI sécurisé, l'orchestration LangGraph, le RAG multimodal, le modèle vision-langage, les outils MCP de maintenance et les services de données. La source de données principale est PostgreSQL/PGVector, les tickets sont stockés dans SQLite, les modèles locaux sont servis par Ollama et les services sont regroupés avec Docker Compose.
 
 ## Fonctions implémentées
 
