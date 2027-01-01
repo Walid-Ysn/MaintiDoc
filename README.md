@@ -196,6 +196,55 @@ Le jeu d'évaluation est un JSONL groupé par requête, avec une liste de passag
 
 Le rapport observe nDCG@5 et MRR@10; il ne constitue pas une garantie de performance. Pour activer le modèle adapté dans l'application, définissez `RERANKER_MODEL=models/reranker-maintidoc-v1` dans `.env` et redémarrez les processus.
 
+## Livrables par étape
+
+La matrice ci-dessous distingue les livrables présents dans le dépôt, ceux qui restent incomplets et ceux qui ne sont pas à 100 % vérifiables sur les données disponibles.
+
+### Étape 1 — Socle documentaire et RAG textuel
+
+| Référence | Livrable | État dans le projet |
+| --- | --- | --- |
+| L1.1 | Note de cadrage et architecture | Réalisé partiellement : le README décrit l'objectif, la configuration, les limites et les composants; il n'y a pas de document d'architecture séparé. |
+| L1.2 | Pipeline d'ingestion documentaire | Réalisé : extraction PDF, découpage, métadonnées et OCR facultatif via `maintidoc_rag.py` et `scripts/index_pdf.py`. |
+| L1.3 | Index Qdrant et métadonnées | Adapté localement : PGVector est utilisé; les métadonnées sont conservées, mais Qdrant n'est pas le moteur livré. |
+| L1.4 | API FastAPI et chaîne RAG | Réalisé pour la chaîne RAG et l'API FastAPI documentaire; PGVector remplace Qdrant. |
+| L1.5 | Interface Streamlit minimale | Réalisé : l'application principale `app.py` permet le chargement, l'indexation, les questions et les photos. |
+| L1.6 | Rapport de tests documentaires et d'accès | Réalisé partiellement : les tests unitaires existent, mais le rapport complet de validation sur 30 à 50 documents autorisés reste à produire. |
+
+### Étape 2 — IA multimodale et fine-tuning
+
+| Référence | Livrable | État dans le projet |
+| --- | --- | --- |
+| L2.1 | Module d'analyse d'images avec VLM | Réalisé : modèle vision Ollama, analyse photo, fallback documentaire et timeout dédiés. |
+| L2.2 | Pipeline RAG multimodal | Réalisé : recherche textuelle, CLIP image/texte, fusion RRF et sources multimodales. |
+| L2.3 | Jeu de données d'adaptation | Partiel : `data/reranker_seed_candidates.jsonl` contient 800 candidats non vérifiés; les annotations expertes ne sont pas présentes. |
+| L2.4 | Reranker adapté et versionné | Non réalisé : les scripts existent, mais aucun modèle fine-tuné vérifié n'est enregistré dans `models/`. |
+| L2.5 | Rapport comparatif des métriques | Non réalisé : `nDCG@5` et `MRR@10` sont calculables, mais aucun jeu d'évaluation ni rapport comparé complet n'est disponible. |
+| L2.6 | Application V2 texte + photographie | Réalisé dans l'application principale Streamlit et via l'API `/api/v1/analyze`. |
+
+### Étape 3 — Orchestration agentique et MCP
+
+| Référence | Livrable | État dans le projet |
+| --- | --- | --- |
+| L3.1 | Workflow LangGraph documenté | Réalisé : graphe ReAct, garde-fous, interruption d'approbation et README. |
+| L3.2 | Serveur MCP de démonstration | Réalisé : `mcp_server.py` expose recherche, classification, tickets, historique, factures et images. |
+| L3.3 | Client MCP intégré | Réalisé : `agent_mcp.py` charge les outils MCP et les orchestre avec LangGraph. |
+| L3.4 | Génération de brouillons de tickets | Réalisé : brouillons API et proposition CLI avec contenu exact à approuver. |
+| L3.5 | Validation humaine et contrôles d'accès | Réalisé pour les contrôles locaux : interruption, jeton lié au contenu, approbateur, idempotence et rôles Bearer. L'identité reste locale, pas fédérée. |
+| L3.6 | Démonstration de bout en bout | Réalisé localement pour les tickets, historique simulé, Streamlit et Telegram; pas de GMAO externe réelle. |
+
+### Étape 4 — Client Web, Telegram/Discord, sécurité et déploiement
+
+| Référence | Livrable | État dans le projet |
+| --- | --- | --- |
+| L4.1 | Bot Telegram ou Discord opérationnel | Réalisé pour Telegram : `/ask`, `/analyze`, historique, tickets, approbation et annulation sont implémentés et testés par commande. |
+| L4.2 | Backend intégré avec gestion des identités | Réalisé partiellement : FastAPI Bearer, rôles et équipements sont présents; les identités sont des jetons JSON locaux, pas un fournisseur d'identité externe. |
+| L4.3 | Docker Compose et guide d'installation | Réalisé : PostgreSQL/PGVector, API et profil Telegram sont composés; Ollama reste installé sur l'hôte Windows. |
+| L4.4 | Tests automatisés et scénarios de sécurité | Réalisé partiellement : 53 tests locaux couvrent RAG, citations, API, MCP, tickets et garde-fous; la suite n'évalue pas 150 scénarios complets. |
+| L4.5 | Rapport d'évaluation et performances | Non réalisé : aucune campagne documentée sur environ 150 scénarios, latence, citations, sécurité et ressources. |
+| L4.6 | Documentation utilisateur et technique | Réalisé : README, `.env.example`, Docker, procédures, captures, vidéo et scripts sont documentés. |
+| L4.7 | Démonstration et soutenance finale | Réalisé partiellement : démonstration locale, captures et vidéo disponibles; soutenance orales/équipements réels hors dépôt. |
+
 ## Limites par rapport à la spécification cible
 
 L'API et le bot sont maintenant intégrés, mais l'ensemble reste un prototype local, pas un système de production. L'index documentaire reste sur PGVector et les fichiers restent locaux plutôt que Qdrant/MinIO. Le contrôle d'accès documentaire est global au corpus, pas filtré par ACL de document. L'historique de démonstration provient uniquement des tickets MaintiDoc; il n'interroge pas une GMAO réelle. Le MCP local n'est pas un service distant authentifié et ne doit pas être exposé à Internet.
