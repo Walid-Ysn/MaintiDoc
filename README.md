@@ -6,7 +6,7 @@ MaintiDoc est une aide documentaire expérimentale. Il ne pilote aucun équipeme
 
 ## Architecture du système
 
-![Architecture MaintiDoc — assistant documentaire multimodal et agentique](docs/architecture_maintidoc.png)
+![Architecture MaintiDoc — assistant documentaire multimodal et agentique](docs/maintidoc_architecture.png)
 
 L'image présente les surfaces client Web/Streamlit, Telegram et Agent MCP, le backend FastAPI sécurisé, l'orchestration LangGraph, le RAG multimodal, le modèle vision-langage, les outils MCP de maintenance et les services de données. La source de données principale est PostgreSQL/PGVector, les tickets sont stockés dans SQLite, les modèles locaux sont servis par Ollama et les services sont regroupés avec Docker Compose.
 
@@ -210,7 +210,7 @@ La matrice ci-dessous distingue les livrables présents dans le dépôt, ceux qu
 
 | Référence | Livrable | État dans le projet |
 | --- | --- | --- |
-| L1.1 | Note de cadrage et architecture | Réalisé : le README présente l'objectif, les composants, les limites et l'architecture du système dans `docs/architecture_maintidoc.png`. |
+| L1.1 | Note de cadrage et architecture | Réalisé : le README présente l'objectif, les composants, les limites et l'architecture du système dans `docs/maintidoc_architecture.png`. |
 | L1.2 | Pipeline d'ingestion documentaire | Réalisé : extraction PDF, découpage, métadonnées et OCR facultatif via `maintidoc_rag.py` et `scripts/index_pdf.py`. |
 | L1.3 | Index Qdrant et métadonnées | Adapté localement : PGVector est utilisé; les métadonnées sont conservées, mais Qdrant n'est pas le moteur livré. |
 | L1.4 | API FastAPI et chaîne RAG | Réalisé pour la chaîne RAG et l'API FastAPI documentaire; PGVector remplace Qdrant. |
