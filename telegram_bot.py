@@ -115,6 +115,9 @@ async def ask(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         await _reply(update, "Usage : /ask votre question documentaire")
         return
     try:
+        if update.effective_chat:
+            await update.effective_chat.send_chat_action("typing")
+        await _reply(update, "Recherche documentaire en cours. Cela peut prendre plusieurs minutes au premier chargement des modèles.")
         result = await _request(
             update, "POST", "/api/v1/ask", json_body={"question": question}
         )
@@ -164,6 +167,9 @@ async def _analyze_photo(update: Update, question: str) -> None:
         await _reply(update, "Joignez une photo à la commande /analyze.")
         return
     try:
+        if update.effective_chat:
+            await update.effective_chat.send_chat_action("upload_photo")
+        await _reply(update, "Analyse de la photo en cours. Le chargement du modèle vision peut prendre plusieurs minutes.")
         photo_file = await message.photo[-1].get_file()
         image_bytes = bytes(await photo_file.download_as_bytearray())
         max_size = int(os.getenv("MAX_PHOTO_SIZE_MB", "10")) * 1024 * 1024
@@ -291,7 +297,7 @@ def build_application(token: str) -> Application:
     application.add_handler(CommandHandler("start", start))
     application.add_handler(CommandHandler("ask", ask))
     application.add_handler(CommandHandler("analyze", analyze_command))
-    application.add_handler(MessageHandler(filters.PHOTO, analyze_photo))
+    application.add_handler(MessageHandler(filters.PHOTO & ~filters.CaptionRegex(r"^/"), analyze_photo))
     application.add_handler(CommandHandler("history", history))
     application.add_handler(CommandHandler("tickets", tickets))
     application.add_handler(CommandHandler("create_ticket", create_ticket))

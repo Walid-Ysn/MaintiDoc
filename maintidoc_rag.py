@@ -99,6 +99,7 @@ def describe_image(image_bytes: bytes, settings: dict[str, Any]) -> str:
             }
         ],
         options={"temperature": 0.1},
+        keep_alive="30m",
     )
     description = response.message.content.strip()
     if not description:
@@ -1276,7 +1277,7 @@ def answer_question(
                 or (
                     "La photo jointe est transmise comme observation."
                     if state.get("image_bytes")
-                    else "(aucune photo)"
+                    else "Aucune photo n'a été fournie dans cette requête; ne fais aucune affirmation sur une image."
                 )
             ),
             image_labels="\n".join(vision_labels) or "(aucune)",
@@ -1289,6 +1290,7 @@ def answer_question(
                 temperature=0.1,
                 num_predict=256,
                 client_kwargs={"timeout": float(settings["model_timeout"])},
+                keep_alive="30m",
             )
             structured_model = chat_model.with_structured_output(
                 GroundedAnswer,
@@ -1337,11 +1339,12 @@ def answer_question(
                     ],
                     format=GroundedAnswer.model_json_schema(),
                     options={"temperature": 0.1, "num_predict": 256},
+                    keep_alive="30m",
                 )
                 payload = GroundedAnswer.model_validate_json(
                     response.message.content
                 )
-            except (httpx.TimeoutException, ollama.ResponseError):
+            except (httpx.TimeoutException, ollama.ResponseError, TimeoutError, RuntimeError):
                 fallback_prompt = (
                     format_answer_prompt(
                         visual_description=(
@@ -1351,7 +1354,8 @@ def answer_question(
                             "(aucune : le modèle texte ne reçoit pas d'image)"
                         ),
                     )
-                    + "\n\nL'analyse visuelle a échoué ou dépassé son délai. "
+                    + "\n\nAucune photo n'a été fournie à cette requête; ne fais aucune affirmation sur une image reçue. "
+            "L'analyse visuelle a échoué ou dépassé son délai. "
                     "Tu ne reçois "
                     "pas la photo : réponds uniquement à partir des sources "
                     "documentaires récupérées et signale cette limite. Si le texte "

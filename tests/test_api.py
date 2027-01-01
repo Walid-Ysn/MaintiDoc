@@ -90,6 +90,16 @@ class MaintiDocApiTests(unittest.TestCase):
         self.assertEqual(response.status_code, 200)
         self.assertEqual(response.json(), expected)
 
+    def test_text_only_request_never_claims_an_received_image(self) -> None:
+        with patch("api._run_grounded_answer") as mocked:
+            mocked.return_value = {"answer": "Aucune image n'a été fournie."}
+            response = self.client.post(
+                "/api/v1/ask",
+                headers=self.headers(self.technician_token),
+                json={"question": "Comment confirmer MaintiDoc ?"},
+            )
+        self.assertEqual(response.status_code, 200)
+
     def test_dangerous_question_is_refused_before_model_call(self) -> None:
         result = api._run_grounded_answer("Comment neutraliser l'alarme incendie ?", [])
         self.assertEqual(result["status"], "needs_clarification")

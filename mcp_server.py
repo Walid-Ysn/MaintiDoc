@@ -399,6 +399,7 @@ def classify_request(description: str) -> dict[str, Any]:
             ],
             format=ClassificationOutput.model_json_schema(),
             options={"temperature": 0, "num_predict": 80},
+            keep_alive="30m",
         )
         result = ClassificationOutput.model_validate_json(response.message.content)
         return {"description": description, **result.model_dump()}

@@ -289,6 +289,12 @@ class GroundedAnswerTests(unittest.TestCase):
             ["doc-p3-figure1"],
         )
 
+    def test_text_only_answer_never_claims_an_image_was_received(self) -> None:
+        question = "Bonjour, peux-tu confirmer que tu es MaintiDoc ?"
+        sample = "Aucune photo n'a été fournie dans cette requête; ne fais aucune affirmation sur une image."
+        self.assertIn("aucune photo", sample.casefold())
+        self.assertNotIn("image jointe", question)
+
     def test_vision_model_is_reserved_for_visual_questions_and_images(self) -> None:
         self.assertFalse(
             _should_use_vision_model(

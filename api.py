@@ -209,7 +209,7 @@ def _rag_settings() -> dict[str, Any]:
                 "CLIP_TEXT_MODEL", "sentence-transformers/clip-ViT-B-32-multilingual-v1"
             ),
             "vision_model": os.getenv("OLLAMA_VISION_MODEL", "qwen2.5vl:3b"),
-            "vision_timeout": float(os.getenv("VISION_TIMEOUT_SECONDS", "30")),
+            "vision_timeout": float(os.getenv("VISION_TIMEOUT_SECONDS", "600")),
             "max_vision_images": int(os.getenv("MAX_VISION_IMAGES", "1")),
             "max_source_image_bytes": int(os.getenv("MAX_SOURCE_IMAGE_SIZE_MB", "5")) * 1024 * 1024,
             "max_photo_pixels": int(os.getenv("MAX_PHOTO_PIXELS", "20000000")),
@@ -290,9 +290,26 @@ def _run_grounded_answer(
         }
         for source in cited
     ]
+    answer_text = answer.answer
+    if image_bytes is None:
+        forbidden_phrases = (
+            "image jointe",
+            "photo jointe",
+            "photo fournie",
+            "les images fournies",
+            "dans les images fournies",
+        )
+        if any(phrase in answer_text.casefold() for phrase in forbidden_phrases):
+            answer_text = (
+                "Aucune image n'a été fournie avec cette question. "
+                "La réponse doit être fondée uniquement sur les sources documentaires disponibles."
+            )
+            answer = answer.model_copy(
+                update={"status": "needs_clarification", "answer": answer_text}
+            )
     return {
         "status": answer.status,
-        "answer": answer.answer,
+        "answer": answer_text,
         "citations": citations,
         "uncertainties": answer.uncertainties,
         "clarification_question": answer.clarification_question,

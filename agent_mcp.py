@@ -312,6 +312,7 @@ def build_llm() -> Any:
         temperature=0,
         num_predict=512,
         client_kwargs={"timeout": float(settings["model_timeout"])},
+        keep_alive="30m",
     )
 
 
