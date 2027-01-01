@@ -2,10 +2,18 @@ from __future__ import annotations
 
 import tempfile
 import unittest
+import os
 from pathlib import Path
 
 from agent_mcp import detect_dangerous_request, detect_secret, redact_pii
-from mcp_server import create_ticket_record, get_ticket_record, list_ticket_records
+from mcp_server import (
+    create_ticket_record,
+    get_equipment_history_records,
+    get_open_ticket_records,
+    get_ticket_record,
+    list_ticket_records,
+)
+from ticket_approval import issue_ticket_approval
 
 
 class GuardrailTests(unittest.TestCase):
@@ -59,16 +67,40 @@ class PiiGuardrailTests(unittest.TestCase):
 
 
 class TicketStoreTests(unittest.TestCase):
-    def test_create_and_list_ticket(self) -> None:
+    def setUp(self) -> None:
+        self.previous_secret = os.environ.get("TICKET_APPROVAL_SECRET")
+        os.environ["TICKET_APPROVAL_SECRET"] = "test-secret-with-at-least-32-characters"
+
+    def tearDown(self) -> None:
+        if self.previous_secret is None:
+            os.environ.pop("TICKET_APPROVAL_SECRET", None)
+        else:
+            os.environ["TICKET_APPROVAL_SECRET"] = self.previous_secret
+
+    def _approved_ticket(self, **overrides):
+        ticket = {
+            "title": "Pompe de relevage en panne",
+            "category": "plomberie",
+            "priorite": "haute",
+            "bloquant": True,
+            "description": "La pompe ne démarre plus et bloque le nettoyage des cuves.",
+        }
+        ticket.update(overrides)
+        approved_by = "technicien-test"
+        token = issue_ticket_approval(
+            ticket, approved_by, os.environ["TICKET_APPROVAL_SECRET"]
+        )
+        return ticket, approved_by, token
+
+    def test_create_and_list_ticket_after_approval(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             db_path = Path(directory) / "tickets.db"
+            payload, approved_by, token = self._approved_ticket()
             ticket = create_ticket_record(
-                title="Pompe de relevage en panne",
-                category="plomberie",
-                priorite="haute",
-                bloquant=True,
-                description="La pompe ne démarre plus et bloque le nettoyage des cuves.",
+                **payload,
                 db_path=db_path,
+                approval_token=token,
+                approved_by=approved_by,
             )
             self.assertEqual(ticket["statut"], "ouvert")
             self.assertTrue(ticket["bloquant"])
@@ -79,6 +111,72 @@ class TicketStoreTests(unittest.TestCase):
             self.assertIsNotNone(same)
             self.assertEqual(same["description"], ticket["description"])
             self.assertIsNone(get_ticket_record(999, db_path=db_path))
+
+    def test_approval_is_required_and_bound_to_content_and_user(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            db_path = Path(directory) / "tickets.db"
+            payload, approved_by, token = self._approved_ticket()
+            with self.assertRaisesRegex(ValueError, "approbation humaine"):
+                create_ticket_record(**payload, db_path=db_path)
+            with self.assertRaisesRegex(ValueError, "contenu du ticket a changé"):
+                create_ticket_record(
+                    **{**payload, "title": "Titre modifié"},
+                    db_path=db_path,
+                    approval_token=token,
+                    approved_by=approved_by,
+                )
+            with self.assertRaisesRegex(ValueError, "approbateur ne correspond pas"):
+                create_ticket_record(
+                    **payload,
+                    db_path=db_path,
+                    approval_token=token,
+                    approved_by="autre-technicien",
+                )
+            self.assertEqual(list_ticket_records(db_path=db_path), [])
+
+    def test_replaying_approval_returns_same_ticket(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            db_path = Path(directory) / "tickets.db"
+            payload, approved_by, token = self._approved_ticket()
+            first = create_ticket_record(
+                **payload,
+                db_path=db_path,
+                approval_token=token,
+                approved_by=approved_by,
+            )
+            replay = create_ticket_record(
+                **payload,
+                db_path=db_path,
+                approval_token=token,
+                approved_by=approved_by,
+            )
+            self.assertEqual(first["id"], replay["id"])
+            self.assertEqual(len(list_ticket_records(db_path=db_path)), 1)
+
+    def test_equipment_id_is_approval_bound_and_creates_history(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            db_path = Path(directory) / "tickets.db"
+            payload, approved_by, token = self._approved_ticket(equipment_id="PUMP-01")
+            ticket = create_ticket_record(
+                **payload,
+                db_path=db_path,
+                approval_token=token,
+                approved_by=approved_by,
+            )
+            self.assertEqual(ticket["equipment_id"], "PUMP-01")
+            self.assertEqual(len(get_open_ticket_records("PUMP-01", db_path)), 1)
+            self.assertEqual(len(get_open_ticket_records("OTHER-01", db_path)), 0)
+            self.assertEqual(
+                get_equipment_history_records("PUMP-01", db_path)[0]["ticket_id"],
+                ticket["id"],
+            )
+            with self.assertRaisesRegex(ValueError, "contenu du ticket a changé"):
+                create_ticket_record(
+                    **{**payload, "equipment_id": "OTHER-01"},
+                    db_path=db_path,
+                    approval_token=token,
+                    approved_by=approved_by,
+                )
 
     def test_invalid_ticket_values_are_rejected(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
@@ -91,6 +189,8 @@ class TicketStoreTests(unittest.TestCase):
                     bloquant=False,
                     description="Description",
                     db_path=db_path,
+                    approval_token="invalid",
+                    approved_by="test",
                 )
             with self.assertRaises(ValueError):
                 create_ticket_record(

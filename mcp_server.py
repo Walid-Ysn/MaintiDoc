@@ -29,6 +29,7 @@ from maintidoc_rag import (
     _rerank_sources,
     _source_from_hit,
 )
+from ticket_approval import verify_ticket_approval
 
 load_dotenv()
 
@@ -108,7 +109,42 @@ def _connect_tickets(db_path: Path | None = None) -> sqlite3.Connection:
             bloquant INTEGER NOT NULL,
             description TEXT NOT NULL,
             statut TEXT NOT NULL,
-            created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+            created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+            approval_id TEXT UNIQUE,
+            approval_payload_hash TEXT,
+            approved_by TEXT,
+            equipment_id TEXT NOT NULL DEFAULT '',
+            requested_by TEXT NOT NULL DEFAULT ''
+        )
+        """
+    )
+    existing_columns = {
+        row["name"] for row in connection.execute("PRAGMA table_info(tickets)").fetchall()
+    }
+    for column, column_type in (
+        ("approval_id", "TEXT"),
+        ("approval_payload_hash", "TEXT"),
+        ("approved_by", "TEXT"),
+        ("equipment_id", "TEXT NOT NULL DEFAULT ''"),
+        ("requested_by", "TEXT NOT NULL DEFAULT ''"),
+    ):
+        if column not in existing_columns:
+            connection.execute(f"ALTER TABLE tickets ADD COLUMN {column} {column_type}")
+    connection.execute(
+        "CREATE UNIQUE INDEX IF NOT EXISTS tickets_approval_id ON tickets(approval_id)"
+    )
+    connection.execute(
+        "CREATE INDEX IF NOT EXISTS tickets_equipment_status ON tickets(equipment_id, statut)"
+    )
+    connection.execute(
+        """
+        CREATE TABLE IF NOT EXISTS equipment_history (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            equipment_id TEXT NOT NULL,
+            event_type TEXT NOT NULL,
+            summary TEXT NOT NULL,
+            created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+            ticket_id INTEGER UNIQUE
         )
         """
     )
@@ -122,11 +158,16 @@ def create_ticket_record(
     bloquant: bool,
     description: str,
     db_path: Path | None = None,
+    approval_token: str | None = None,
+    approved_by: str = "",
+    equipment_id: str = "",
+    requested_by: str = "",
 ) -> dict[str, Any]:
     title = title.strip()
     description = description.strip()
     category = category.strip().lower()
     priorite = priorite.strip().lower()
+    equipment_id = equipment_id.strip()
     if not title or not description:
         raise ValueError("Le titre et la description du ticket sont obligatoires.")
     if category not in CATEGORIES:
@@ -140,34 +181,120 @@ def create_ticket_record(
     if not isinstance(bloquant, bool):
         raise ValueError("Le champ bloquant doit être un booléen.")
 
+    approval = verify_ticket_approval(
+        approval_token,
+        {
+            "title": title,
+            "equipment_id": equipment_id,
+            "category": category,
+            "priorite": priorite,
+            "bloquant": bloquant,
+            "description": description,
+        },
+        approved_by,
+        os.getenv("TICKET_APPROVAL_SECRET"),
+    )
+
     connection = _connect_tickets(db_path)
     try:
         cursor = connection.execute(
             """
-            INSERT INTO tickets (title, category, priorite, bloquant, description, statut)
-            VALUES (?, ?, ?, ?, ?, ?)
+            INSERT INTO tickets (
+                title, category, priorite, bloquant, description, statut,
+                approval_id, approval_payload_hash, approved_by, equipment_id, requested_by
+            )
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT(approval_id) DO NOTHING
             """,
-            (title, category, priorite, int(bloquant), description, "ouvert"),
+            (
+                title,
+                category,
+                priorite,
+                int(bloquant),
+                description,
+                "ouvert",
+                approval["approval_id"],
+                approval["payload_hash"],
+                approval["approved_by"],
+                equipment_id,
+                requested_by.strip() or approval["approved_by"],
+            ),
         )
         connection.commit()
-        ticket_id = cursor.lastrowid
-        row = connection.execute(
-            "SELECT * FROM tickets WHERE id = ?", (ticket_id,)
-        ).fetchone()
+        if cursor.rowcount:
+            row = connection.execute(
+                "SELECT * FROM tickets WHERE id = ?", (cursor.lastrowid,)
+            ).fetchone()
+            if equipment_id:
+                connection.execute(
+                    """
+                    INSERT OR IGNORE INTO equipment_history (
+                        equipment_id, event_type, summary, ticket_id
+                    ) VALUES (?, ?, ?, ?)
+                    """,
+                    (equipment_id, "ticket_created", title, row["id"]),
+                )
+                connection.commit()
+        else:
+            row = connection.execute(
+                "SELECT * FROM tickets WHERE approval_id = ?",
+                (approval["approval_id"],),
+            ).fetchone()
+            if (
+                row is None
+                or row["approval_payload_hash"] != approval["payload_hash"]
+                or row["approved_by"] != approval["approved_by"]
+            ):
+                raise ValueError("Cette approbation a déjà été utilisée pour un autre ticket.")
     finally:
         connection.close()
     return _ticket_from_row(row)
 
 
-def list_ticket_records(db_path: Path | None = None) -> list[dict[str, Any]]:
+def list_ticket_records(
+    db_path: Path | None = None, equipment_id: str | None = None
+) -> list[dict[str, Any]]:
+    connection = _connect_tickets(db_path)
+    try:
+        if equipment_id is None:
+            rows = connection.execute("SELECT * FROM tickets ORDER BY id DESC").fetchall()
+        else:
+            rows = connection.execute(
+                "SELECT * FROM tickets WHERE equipment_id = ? ORDER BY id DESC",
+                (equipment_id.strip(),),
+            ).fetchall()
+    finally:
+        connection.close()
+    return [_ticket_from_row(row) for row in rows]
+
+
+def get_open_ticket_records(equipment_id: str, db_path: Path | None = None) -> list[dict[str, Any]]:
     connection = _connect_tickets(db_path)
     try:
         rows = connection.execute(
-            "SELECT * FROM tickets ORDER BY id DESC"
+            "SELECT * FROM tickets WHERE equipment_id = ? AND statut = 'ouvert' ORDER BY id DESC",
+            (equipment_id.strip(),),
         ).fetchall()
     finally:
         connection.close()
     return [_ticket_from_row(row) for row in rows]
+
+
+def get_equipment_history_records(
+    equipment_id: str, db_path: Path | None = None
+) -> list[dict[str, Any]]:
+    connection = _connect_tickets(db_path)
+    try:
+        rows = connection.execute(
+            """
+            SELECT id, equipment_id, event_type, summary, created_at, ticket_id
+            FROM equipment_history WHERE equipment_id = ? ORDER BY id DESC
+            """,
+            (equipment_id.strip(),),
+        ).fetchall()
+    finally:
+        connection.close()
+    return [dict(row) for row in rows]
 
 
 def get_ticket_record(
@@ -193,6 +320,9 @@ def _ticket_from_row(row: sqlite3.Row) -> dict[str, Any]:
         "description": row["description"],
         "statut": row["statut"],
         "created_at": row["created_at"],
+        "equipment_id": row["equipment_id"],
+        "requested_by": row["requested_by"],
+        "approved_by": row["approved_by"],
     }
 
 
@@ -340,8 +470,11 @@ def _build_server():
         priorite: str,
         bloquant: bool,
         description: str,
+        equipment_id: str,
+        approval_token: str,
+        approved_by: str,
     ) -> str:
-        """Crée un ticket de maintenance. Action sensible : approbation humaine requise.
+        """Crée un ticket uniquement avec une preuve d'approbation valide.
 
         Args:
             title: Titre court du ticket.
@@ -349,10 +482,20 @@ def _build_server():
             priorite: basse, moyenne, haute ou critique.
             bloquant: true si la panne bloque la production ou l'équipement.
             description: Description détaillée de la demande.
+            equipment_id: Identifiant de l'équipement concerné.
+            approval_token: Jeton signé émis après confirmation humaine, lié au contenu.
+            approved_by: Identifiant déclaré de l'approbateur associé au jeton.
         """
         try:
             ticket = create_ticket_record(
-                title, category, priorite, bloquant, description
+                title,
+                category,
+                priorite,
+                bloquant,
+                description,
+                approval_token=approval_token,
+                approved_by=approved_by,
+                equipment_id=equipment_id,
             )
             return json.dumps({"ticket": ticket}, ensure_ascii=False)
         except Exception as exc:
@@ -373,6 +516,30 @@ def _build_server():
         """Liste les tickets de maintenance enregistrés (lecture seule)."""
         return json.dumps(
             {"tickets": list_ticket_records()}, ensure_ascii=False
+        )
+
+    @server.tool()
+    def get_equipment_history(equipment_id: str) -> str:
+        """Consulte l'historique MaintiDoc simulé d'un équipement.
+
+        Args:
+            equipment_id: Identifiant de l'équipement.
+        """
+        return json.dumps(
+            {"equipment_id": equipment_id, "history": get_equipment_history_records(equipment_id)},
+            ensure_ascii=False,
+        )
+
+    @server.tool()
+    def get_open_tickets(equipment_id: str) -> str:
+        """Liste les tickets ouverts d'un équipement.
+
+        Args:
+            equipment_id: Identifiant de l'équipement.
+        """
+        return json.dumps(
+            {"equipment_id": equipment_id, "tickets": get_open_ticket_records(equipment_id)},
+            ensure_ascii=False,
         )
 
     @server.tool()

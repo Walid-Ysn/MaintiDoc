@@ -57,6 +57,7 @@ Les paramètres sont définis dans `.env` (ne pas y placer de secrets destinés 
 - `CLIP_IMAGE_MODEL`, `CLIP_TEXT_MODEL`, `CLIP_EMBED_DIM` et `PGVECTOR_CLIP_TABLE` : encodeur image, encodeur texte multilingue aligné, dimension et table PGVector dédiés à la recherche visuelle.
 - `ENABLE_OCR=true` : tente l'OCR local pour les pages sans texte; Tesseract et les langues configurées dans `OCR_LANGUAGE` doivent être installés.
 - `MAX_PDF_SIZE_MB`, `MAX_PDF_PAGES`, `MAX_IMAGES_PER_PDF`, `MAX_PHOTO_PIXELS`, `MAX_VISION_IMAGES`, `MAX_SOURCE_IMAGE_SIZE_MB`, `MODEL_TIMEOUT_SECONDS` et `RETRIEVAL_TOP_K` : limites configurables du prototype.
+- `TICKET_APPROVAL_SECRET` : secret aléatoire d'au moins 32 caractères, partagé uniquement entre l'agent et le serveur MCP. Il signe une approbation temporaire liée aux champs exacts du ticket et à l'identifiant déclaré de l'approbateur. Générer une valeur avec `python -c "import secrets; print(secrets.token_urlsafe(32))"` et la placer dans `.env` avant de lancer les deux processus. Sans ce secret, aucune création de ticket n'est possible.
 
 Les questions qui citent une figure ou un tableau sans demander une inspection visuelle détaillée utilisent les descriptions indexées et le modèle texte. Pour une analyse visuelle explicite, l'application transmet une seule image source par défaut (`MAX_VISION_IMAGES=1`). Après toute modification de `.env`, redémarrez Streamlit.
 
@@ -122,6 +123,7 @@ Le serveur `mcp_server.py` expose les outils MaintiDoc via FastMCP en transport 
 - `creer_ticket` : enregistre un ticket dans SQLite (`TICKETS_DB_PATH`, par défaut `data/maintidoc_tickets.db`).
 - `lister_tickets` : liste les tickets enregistrés.
 - `consulter_ticket` : consulte un ticket par son identifiant (lecture seule).
+- `get_equipment_history(equipment_id)` et `get_open_tickets(equipment_id)` : consultent les événements et tickets MaintiDoc d'un équipement.
 - `extraire_facture` : extrait en JSON validé les champs d'une facture image située dans le dossier du projet (lecture seule).
 
 L'agent `agent_mcp.py` se connecte au serveur comme client MCP et l'orchestre avec LangGraph :
@@ -129,7 +131,9 @@ L'agent `agent_mcp.py` se connecte au serveur comme client MCP et l'orchestre av
 - garde-fou déterministe avant le LLM : les demandes dangereuses (travail sous tension, désactivation d'une alarme, mot de passe, pilotage à distance, etc.) sont refusées directement, et les clés d'API ou secrets sont bloqués ;
 - masquage des données personnelles (e-mail, téléphone, carte bancaire) avant l'envoi au LLM ;
 - nœud ReAct avec les outils MCP ;
-- approbation humaine (interruption LangGraph) avant l'exécution de `creer_ticket` : l'agent demande `o/n` avant toute création de ticket.
+- approbation humaine (interruption LangGraph) avant l'exécution de `creer_ticket` : l'agent demande `o/n`, puis un identifiant d'approbateur. Le serveur vérifie un jeton signé et temporaire, lié au contenu exact et à cet identifiant; un rejeu du même jeton ne crée pas de doublon.
+
+L'identifiant saisi dans le client CLI est déclaratif : le prototype ne dispose pas encore d'authentification d'utilisateurs. Le secret d'approbation protège l'outil contre les appels MCP directs sans preuve et contre la modification/relecture d'une approbation, mais ne remplace pas une identité applicative authentifiée ni des contrôles d'accès par équipement.
 
 ```powershell
 .\\.venv\\Scripts\\python.exe mcp_server.py
@@ -137,11 +141,61 @@ L'agent `agent_mcp.py` se connecte au serveur comme client MCP et l'orchestre av
 .\\.venv\\Scripts\\python.exe agent_mcp.py
 ```
 
-Le serveur MCP a besoin de PostgreSQL (index documentaire) pour `rechercher_documents` et d'Ollama pour `classer_demande`. `creer_ticket`, `lister_tickets` et `consulter_ticket` fonctionnent sans base PostgreSQL.
+Le serveur MCP a besoin de PostgreSQL (index documentaire) pour `rechercher_documents` et d'Ollama pour `classer_demande`. `creer_ticket`, `lister_tickets`, `consulter_ticket`, `get_equipment_history` et `get_open_tickets` fonctionnent sans base PostgreSQL. L'historique est simulé à partir des tickets créés localement; aucune GMAO externe n'est connectée.
+
+## API et bot Telegram
+
+L'API FastAPI expose les réponses sourcées, l'analyse de photos, l'historique local par équipement, les tickets ouverts et le workflow de brouillon/approbation/annulation. Toutes les routes métier exigent un jeton `Bearer`; les identités et permissions sont configurées dans `MAINTIDOC_API_KEYS` au format JSON. Un compte comporte un `subject`, une liste `roles` (`documents:read`, `equipment:read`, `tickets:read`, `tickets:write`, `tickets:approve`) et une liste `equipment_ids`. Le rôle `admin` donne accès à tous les équipements.
+
+Générez des jetons aléatoires d'au moins 32 caractères avec `python -c "import secrets; print(secrets.token_urlsafe(32))"`. Déclarez un jeton distinct par identité dans `MAINTIDOC_API_KEYS`; n'accordez `documents:read` qu'aux utilisateurs autorisés à interroger l'ensemble du corpus partagé. Les documents ne sont pas encore filtrés par ACL individuelles.
+
+Pour démarrer l'API et PostgreSQL sous Docker Compose, configurez `.env` à partir de `.env.example`, remplacez les valeurs d'exemple et définissez `TICKET_APPROVAL_SECRET`, puis lancez :
+
+```powershell
+docker compose up --build -d api
+```
+
+L'API répond sur `http://localhost:8000`; `/health` est public pour le healthcheck et `/docs` décrit les contrats HTTP. Le conteneur API utilise Ollama sur l'hôte (`host.docker.internal:11434`); Ollama et les modèles configurés doivent donc être installés et démarrés sur Windows.
+
+Pour le bot, créez-le avec BotFather et configurez `TELEGRAM_BOT_TOKEN`. `TELEGRAM_USER_TOKENS` associe chaque identifiant numérique Telegram autorisé au jeton API de son identité, par exemple `'{"123456789":"<jeton-api>"}'`. Le jeton du bot et les jetons API sont des secrets : gardez-les dans `.env`, ne les envoyez pas dans cette conversation et ne les versionnez pas. Puis lancez :
+
+```powershell
+docker compose --profile telegram up --build -d
+```
+
+Commandes disponibles : `/ask`, photo avec légende `/analyze`, `/history ID`, `/tickets ID`, `/create_ticket ID | categorie | priorite | oui/non | titre | description`, `/approve ID_BROUILLON` et `/cancel ID_BROUILLON`. Un brouillon affiche son contenu avant approbation; seul un compte qui a le rôle et l'accès équipement requis peut l'approuver. Les analyses peuvent prendre jusqu'au timeout du modèle local.
+
+## Adaptation et évaluation du reranker
+
+Le dépôt fournit les scripts, mais pas de jugements de pertinence vérifiés. Le fichier d'entraînement attendu contient une paire par ligne avec `query`, `passage` et `relevance` binaire (`1` pertinent, `0` non pertinent). N'utilisez pas les jeux de classification de tickets comme labels de pertinence.
+
+```json
+{"query":"Comment contrôler la pompe ?","passage":"Vérifier l'alimentation avant toute intervention.","relevance":1}
+```
+
+Après constitution d'au moins 800 paires vérifiées, adaptez et versionnez un CrossEncoder dans un nouveau dossier :
+
+```powershell
+.\.venv\Scripts\python.exe scripts/finetune_reranker.py --train data/reranker_train.jsonl --output models/reranker-maintidoc-v1 --base-model cross-encoder/mmarco-mMiniLMv2-L12-H384-v1 --epochs 3
+```
+
+Le jeu d'évaluation est un JSONL groupé par requête, avec une liste de passages candidats préalablement récupérés et leur pertinence graduée (0 à 3). Utilisez le même jeu pour chaque configuration :
+
+```json
+{"query":"Comment contrôler la pompe ?","results":[{"text":"Passage A...","relevance":3},{"text":"Passage B...","relevance":0}]}
+```
+
+```powershell
+.\.venv\Scripts\python.exe scripts/evaluate_reranker.py data/reranker_eval.jsonl --model none --model cross-encoder/mmarco-mMiniLMv2-L12-H384-v1 --model models/reranker-maintidoc-v1 --output outputs/reranker_comparison.json
+```
+
+Le rapport observe nDCG@5 et MRR@10; il ne constitue pas une garantie de performance. Pour activer le modèle adapté dans l'application, définissez `RERANKER_MODEL=models/reranker-maintidoc-v1` dans `.env` et redémarrez les processus.
 
 ## Limites par rapport à la spécification cible
 
-Cette version améliore le prototype local; elle ne constitue pas le système de production décrit dans la spécification complète. Elle utilise Streamlit + PGVector, pas FastAPI + Qdrant + MinIO. Elle n'inclut pas encore l'authentification multi-utilisateur, le filtrage par groupes, la consultation de tickets dans Streamlit, un client Telegram/Discord, un reranker fine-tuné (un reranker pré-entraîné est appliqué), MLflow, ni le jeu complet de tests d'évaluation et de sécurité. Le graphe LangGraph est limité au flux de recherche et de réponse; il n'autorise aucune action externe.
+L'API et le bot sont maintenant intégrés, mais l'ensemble reste un prototype local, pas un système de production. L'index documentaire reste sur PGVector et les fichiers restent locaux plutôt que Qdrant/MinIO. Le contrôle d'accès documentaire est global au corpus, pas filtré par ACL de document. L'historique de démonstration provient uniquement des tickets MaintiDoc; il n'interroge pas une GMAO réelle. Le MCP local n'est pas un service distant authentifié et ne doit pas être exposé à Internet.
+
+Le reranker pré-entraîné est utilisé, mais aucun reranker n'a été fine-tuné : le script attend 800 à 1 500 paires requête/passage avec pertinence vérifiée. Les jeux `train.jsonl`, `validation.jsonl` et `test.jsonl` portent sur des tâches de maintenance et ne sont pas des jugements de pertinence. Le rapport comparatif nDCG@5/MRR@10 et l'évaluation d'environ 150 scénarios de sécurité/qualité restent à produire sur des données validées; aucun résultat n'est inventé ici. MLflow n'est pas configuré. Streamlit reste une interface locale mono-utilisateur et n'est pas encore derrière l'authentification de l'API.
 
 Les descriptions visuelles sont produites par un modèle et doivent être vérifiées sur le PDF original. L'OCR est désactivé par défaut. Les documents ne doivent pas contenir de données personnelles ou confidentielles dans cette démonstration locale.
 
@@ -216,14 +270,6 @@ en veillant à ne pas inclure de données confidentielles.
 </details>
 
 <details>
-<summary>Captures de l'essai 3 — « Expliquez cette figure »</summary>
-
-![Figure de la page 3 jointe à la question](docs/captures/Screenshot%202026-12-06%20225948.png)
-
-![Réponse générée pour la figure du Transformer](docs/captures/Screenshot%202026-12-06%20230001.png)
-
-</details>
-<details>
 <summary>Captures de l'essai 2 — encodages positionnels</summary>
 
 ![Question, réponse et sources de l'essai 2](docs/captures/Screenshot%202026-12-06%20162813.png)
@@ -231,5 +277,14 @@ en veillant à ne pas inclure de données confidentielles.
 ![Figure de la page 4 affichée dans les sources](docs/captures/Screenshot%202026-12-06%20162900.png)
 
 ![Détail de la figure de la page 4](docs/captures/Screenshot%202026-12-06%20162918.png)
+
+</details>
+
+<details>
+<summary>Captures de l'essai 3 — « Expliquez cette figure »</summary>
+
+![Figure de la page 3 jointe à la question](docs/captures/Screenshot%202026-12-06%20225948.png)
+
+![Réponse générée pour la figure du Transformer](docs/captures/Screenshot%202026-12-06%20230001.png)
 
 </details>

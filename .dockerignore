@@ -1,0 +1,16 @@
+.git
+.venv
+__pycache__
+*.py[cod]
+.env
+.env.*
+!.env.example
+models
+data
+extracted_images
+outputs
+docs
+fine_tuning
+tests
+*.jsonl
+*.ipynb

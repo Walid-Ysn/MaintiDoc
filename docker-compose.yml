@@ -4,17 +4,61 @@ services:
     container_name: maintidoc-db
     restart: unless-stopped
     environment:
-      POSTGRES_DB: maintidoc
-      POSTGRES_USER: postgres
-      POSTGRES_PASSWORD: postgres
+      POSTGRES_DB: ${PGDATABASE:-maintidoc}
+      POSTGRES_USER: ${PGUSER:-postgres}
+      POSTGRES_PASSWORD: ${PGPASSWORD:-postgres}
     ports:
       - "5432:5432"
     volumes:
       - pgdata:/var/lib/postgresql/data
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U postgres -d maintidoc"]
+      test: ["CMD-SHELL", "pg_isready -U \"$${POSTGRES_USER}\" -d \"$${POSTGRES_DB}\""]
       interval: 5s
       timeout: 5s
       retries: 20
+  api:
+    build: .
+    container_name: maintidoc-api
+    restart: unless-stopped
+    env_file:
+      - .env
+    environment:
+      PGHOST: db
+      PGPORT: 5432
+      PGDATABASE: ${PGDATABASE:-maintidoc}
+      PGUSER: ${PGUSER:-postgres}
+      PGPASSWORD: ${PGPASSWORD:-postgres}
+      PGVECTOR_CONNECTION: postgresql+psycopg://${PGUSER:-postgres}:${PGPASSWORD:-postgres}@db:5432/${PGDATABASE:-maintidoc}
+      OLLAMA_BASE_URL: http://host.docker.internal:11434
+      TICKETS_DB_PATH: /app/data/maintidoc_tickets.db
+    extra_hosts:
+      - host.docker.internal:host-gateway
+    ports:
+      - "8000:8000"
+    volumes:
+      - ./data:/app/data
+      - ./extracted_images:/app/extracted_images
+      - ./models:/app/models:ro
+    depends_on:
+      db:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health', timeout=3)"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+  telegram-bot:
+    build: .
+    container_name: maintidoc-telegram-bot
+    restart: unless-stopped
+    profiles: ["telegram"]
+    env_file:
+      - .env
+    environment:
+      MAINTIDOC_API_URL: http://api:8000
+    command: ["python", "telegram_bot.py"]
+    depends_on:
+      api:
+        condition: service_healthy
 volumes:
   pgdata:

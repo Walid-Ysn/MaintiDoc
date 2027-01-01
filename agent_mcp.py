@@ -23,6 +23,7 @@ from typing import Annotated, Any, TypedDict
 
 from dotenv import load_dotenv
 from langgraph.graph.message import add_messages
+from ticket_approval import issue_ticket_approval
 
 load_dotenv()
 
@@ -106,8 +107,11 @@ SYSTEM_PROMPT = (
     "- rechercher_documents : pour toute question sur un manuel ou une procédure. "
     "Fonde la réponse sur les passages renvoyés et cite le document et la page.\n"
     "- classer_demande : pour classer une demande de maintenance (catégorie, priorité, bloquant).\n"
+    "- get_equipment_history et get_open_tickets : pour consulter l'historique MaintiDoc "
+    "et les tickets ouverts de l'équipement concerné. Demande son identifiant s'il manque.\n"
     "- creer_ticket : pour créer un ticket après demande explicite de l'utilisateur. "
-    "Un humain approuve la création avant exécution.\n"
+    "Fournis l'identifiant d'équipement exact. Un humain approuve le contenu affiché "
+    "avant exécution.\n"
     "- lister_tickets : pour consulter les tickets enregistrés.\n"
     "- consulter_ticket : pour consulter un ticket par son identifiant.\n"
     "- extraire_facture : pour extraire en JSON les champs d'une facture image "
@@ -216,13 +220,30 @@ def build_graph(tools: list[Any], llm: Any, checkpointer: Any = None) -> Any:
                 ],
             }
         )
-        approved = (
-            bool(decision.get("approved"))
-            if isinstance(decision, dict)
-            else bool(decision)
-        )
+        approved = isinstance(decision, dict) and bool(decision.get("approved"))
         if approved:
-            return {}
+            approved_by = str(decision.get("approved_by", "")).strip()
+            if not approved_by:
+                approved = False
+            else:
+                updated_calls = []
+                for call in calls:
+                    if call.get("name") != "creer_ticket":
+                        approved = False
+                        break
+                    args = dict(call.get("args", {}))
+                    try:
+                        args["approval_token"] = issue_ticket_approval(
+                            args, approved_by, os.getenv("TICKET_APPROVAL_SECRET")
+                        )
+                    except ValueError:
+                        approved = False
+                        break
+                    args["approved_by"] = approved_by
+                    updated_calls.append({**call, "args": args})
+                if approved:
+                    updated_message = last.model_copy(update={"tool_calls": updated_calls})
+                    return {"messages": [updated_message]}
         return {
             "messages": [
                 ToolMessage(
@@ -309,8 +330,9 @@ async def run_question(graph: Any, question: str, thread_id: str) -> str:
         print(json.dumps(payload, ensure_ascii=False, indent=2))
         answer = input("Approuver l'action ? (o/n) > ").strip().lower()
         approved = answer in {"o", "oui", "y", "yes"}
+        approved_by = input("Identifiant de l'approbateur > ").strip() if approved else ""
         result = await graph.ainvoke(
-            Command(resume={"approved": approved}), config=config
+            Command(resume={"approved": approved, "approved_by": approved_by}), config=config
         )
     return str(result["messages"][-1].content)
 
